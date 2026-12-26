@@ -8788,6 +8788,8 @@ static uint64_t RCDuoClass(RCDuoPACSigner *signer, const char *name) {
         dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW);
         dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
                RTLD_NOW);
+        dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+               RTLD_NOW);
     });
     uint64_t target = 0;
     (void)RCDuoTranslateSharedCacheAddress(
@@ -8909,6 +8911,19 @@ static BOOL RCDuoRunOverlay(
     uint64_t targetOriginalOptions, mach_port_t exceptionPort,
     RCDuoExceptionMessage *pending, BOOL *pendingActive,
     void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
+    const char *urlEnv = getenv("DRIFT_VIDEO_URL");
+    const char *fileEnv = getenv("DRIFT_VIDEO_FILENAME");
+    NSString *videoURL = urlEnv ? [NSString stringWithUTF8String:urlEnv] : nil;
+    NSString *videoName = fileEnv ? [NSString stringWithUTF8String:fileEnv] : nil;
+    videoName = videoName.lastPathComponent;
+    NSString *ext = videoName.pathExtension.lowercaseString;
+    if (!videoURL.length || !videoName.length ||
+        ![ext isEqualToString:@"mp4"] && ![ext isEqualToString:@"mov"]) {
+        if (error) *error = RCError(166,
+            @"Drift video source is missing from the local server");
+        return NO;
+    }
+
     uint64_t objcMsgSend = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT,
                                                          "objc_msgSend");
     uint64_t mallocFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "malloc");
@@ -8918,15 +8933,14 @@ static BOOL RCDuoRunOverlay(
         setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_setjmp");
     uint64_t difftimeFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT,
                                                          "difftime");
-    uint64_t atofFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "atof");
     uint64_t runLoopFn = (uint64_t)(uintptr_t)dlsym(
         RTLD_DEFAULT, "CFRunLoopRunInMode");
-    void *runLoopModeSymbol = dlsym(
-        RTLD_DEFAULT, "kCFRunLoopDefaultMode");
+    void *runLoopModeSymbol = dlsym(RTLD_DEFAULT,
+                                    "kCFRunLoopDefaultMode");
     uint64_t runLoopMode = runLoopModeSymbol ?
         *(uint64_t *)runLoopModeSymbol : 0;
     if (!objcMsgSend || !mallocFn || !memsetFn || !setjmpFn ||
-        !difftimeFn || !atofFn || !runLoopFn || !runLoopMode) {
+        !difftimeFn || !runLoopFn || !runLoopMode) {
         if (error) *error = RCError(164,
             @"shared-cache call targets were unavailable");
         return NO;
@@ -8936,53 +8950,39 @@ static BOOL RCDuoRunOverlay(
             @"kCFRunLoopDefaultMode")) return NO;
 
     uint64_t appClass = RCDuoClass(signer, "UIApplication");
-    uint64_t windowClass = RCDuoClass(signer, "UIWindow");
-    uint64_t imageClass = RCDuoClass(signer, "UIImage");
-    uint64_t imageViewClass = RCDuoClass(signer, "UIImageView");
-    uint64_t configurationClass = RCDuoClass(
-        signer, "UIImageSymbolConfiguration");
     uint64_t stringClass = RCDuoClass(signer, "NSString");
-    uint64_t numberClass = RCDuoClass(signer, "NSNumber");
-    uint64_t animationClass = RCDuoClass(signer, "CABasicAnimation");
-    uint64_t timingClass = RCDuoClass(signer, "CAMediaTimingFunction");
-    if (!appClass || !windowClass || !imageClass || !imageViewClass ||
-        !stringClass || !numberClass || !animationClass) {
-        if (error) *error = RCError(165, @"UIKit class resolution failed");
+    uint64_t fileManagerClass = RCDuoClass(signer, "NSFileManager");
+    uint64_t urlClass = RCDuoClass(signer, "NSURL");
+    uint64_t dataClass = RCDuoClass(signer, "NSData");
+    uint64_t queuePlayerClass = RCDuoClass(signer, "AVQueuePlayer");
+    uint64_t playerItemClass = RCDuoClass(signer, "AVPlayerItem");
+    uint64_t looperClass = RCDuoClass(signer, "AVPlayerLooper");
+    uint64_t playerLayerClass = RCDuoClass(signer, "AVPlayerLayer");
+    if (!appClass || !stringClass || !fileManagerClass || !urlClass ||
+        !dataClass || !queuePlayerClass || !playerItemClass ||
+        !looperClass || !playerLayerClass) {
+        if (error) *error = RCError(165,
+            @"Drift/AVFoundation class resolution failed");
         return NO;
     }
 
-    void *linearSymbol = dlsym(RTLD_DEFAULT,
-                               "kCAMediaTimingFunctionLinear");
-    uint64_t linearName = linearSymbol ? *(uint64_t *)linearSymbol : 0;
-    if (linearName && !RCDuoTranslateSharedCacheAddress(
-            signer, linearName, NO, &linearName, error,
-            @"kCAMediaTimingFunctionLinear")) return NO;
-    NSString *imagePath = [NSBundle.mainBundle
-        pathForResource:@"revealer_squircle" ofType:@"png"];
-    if (!imagePath.length) {
-        if (error) *error = RCError(166, @"overlay image is missing");
-        return NO;
-    }
-
+    NSString *remoteName = [@"drift-wallpaper." stringByAppendingString:ext];
+    NSString *remotePath = [@"/var/mobile/Library/Drift/" stringByAppendingString:remoteName];
     char table[RCDuoOverlayTableMax] = {0};
     size_t length = 0;
-    const char *path = imagePath.fileSystemRepresentation;
-    size_t pathLength = strlen(path) + 1;
-    if (pathLength >= sizeof(table)) return NO;
-    memcpy(table, path, pathLength);
-    length = pathLength;
-#define RC_DUO_APPEND_TEXT(variable, text) \
+#define RC_DUO_APPEND_NS(variable, value) \
     size_t variable = length; \
-    memcpy(table + length, text, sizeof(text)); \
-    length += sizeof(text)
-    RC_DUO_APPEND_TEXT(offsetKeyX, "position.x");
-    RC_DUO_APPEND_TEXT(offsetKeyY, "position.y");
-    RC_DUO_APPEND_TEXT(offsetKeyBX, "x");
-    RC_DUO_APPEND_TEXT(offsetKeyBY, "y");
-    RC_DUO_APPEND_TEXT(offsetDurationX, "2.4");
-    RC_DUO_APPEND_TEXT(offsetDurationY, "3.2");
-    RC_DUO_APPEND_TEXT(offsetStar, "star.fill");
-#undef RC_DUO_APPEND_TEXT
+    { NSData *d_ = [value dataUsingEncoding:NSUTF8StringEncoding]; \
+      if (!d_.length || d_.length + 1 > sizeof(table) - length) return NO; \
+      memcpy(table + length, d_.bytes, d_.length); \
+      length += d_.length; table[length++] = 0; }
+    RC_DUO_APPEND_NS(offsetURL, videoURL);
+    RC_DUO_APPEND_NS(offsetDir, @"/var/mobile/Library/Drift");
+    RC_DUO_APPEND_NS(offsetPath, remotePath);
+    RC_DUO_APPEND_NS(offsetGravity, @"AVLayerVideoGravityResizeAspectFill");
+    RC_DUO_APPEND_NS(offsetFrameKey, @"frame");
+    RC_DUO_APPEND_NS(offsetBoundsKey, @"bounds");
+#undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
     uint64_t result = 0;
@@ -9014,266 +9014,145 @@ static BOOL RCDuoRunOverlay(
                 data, 10, NULL, logger, error, @"setjmp-spill")) return NO;
     }
 
-    uint64_t app = 0, windows = 0, host = 0, scene = 0, window = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, appClass,
-            "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, app,
-            "windows", 0, 0, 0, 0, 0, &windows, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, windows,
-            "firstObject", 0, 0, 0, 0, 0, &host, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, host,
-            "windowScene", 0, 0, 0, 0, 0, &scene, logger, error) || !scene ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, windowClass,
-            "alloc", 0, 0, 0, 0, 0, &window, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, window,
-            "initWithWindowScene:", 1, scene, 0, 0, 0, &window, logger,
-            error) || !window) return NO;
-    arguments[0] = 1000000;
-    arguments[1] = 0;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, difftimeFn, arguments, 2,
-            NULL, 0, NULL, logger, error, @"window-level") ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, window,
-            "setWindowLevel:", 0, 0, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, window,
-            "setUserInteractionEnabled:", 1, 0, 0, 0, 0, NULL, logger,
-            error)) return NO;
+    uint64_t urlString = 0, dirString = 0, pathString = 0;
+    uint64_t gravityString = 0, frameKey = 0, boundsKey = 0;
+#define RC_DUO_STRING(storage, offset) \
+    do { if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions, \
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass, \
+            "stringWithUTF8String:", 1, buffer + offset, 0, 0, 0, \
+            &(storage), logger, error)) return NO; } while (0)
+    RC_DUO_STRING(urlString, offsetURL);
+    RC_DUO_STRING(dirString, offsetDir);
+    RC_DUO_STRING(pathString, offsetPath);
+    RC_DUO_STRING(gravityString, offsetGravity);
+    RC_DUO_STRING(frameKey, offsetFrameKey);
+    RC_DUO_STRING(boundsKey, offsetBoundsKey);
+#undef RC_DUO_STRING
 
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive,
-            RCDuoOverlayPhasePauseSeconds, difftimeFn, runLoopFn,
-            runLoopMode, logger, error, @"phase-1")) return NO;
+    uint64_t fileManager = 0, remoteURL = 0, videoData = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            fileManagerClass, "defaultManager", 0, 0, 0, 0, 0, &fileManager,
+            logger, error) || !fileManager) return NO;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, fileManager,
+            "createDirectoryAtPath:withIntermediateDirectories:attributes:error:",
+            4, dirString, 1, 0, 0, NULL, logger, error)) return NO;
+
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
+            "URLWithString:", 1, urlString, 0, 0, 0, &remoteURL, logger, error) ||
+        !remoteURL) return NO;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, dataClass,
+            "dataWithContentsOfURL:", 1, remoteURL, 0, 0, 0, &videoData,
+            logger, error) || !videoData) return NO;
+    uint64_t wrote = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, videoData,
+            "writeToFile:atomically:", 2, pathString, 1, 0, 0, &wrote,
+            logger, error) || !wrote) {
+        if (error) *error = RCError(171,
+            @"SpringBoard could not store the Drift video");
+        return NO;
+    }
     if (progress) progress(2);
-
-    uint64_t pathString = 0, image = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-            "stringWithUTF8String:", 1, buffer, 0, 0, 0, &pathString,
-            logger, error)) return NO;
-    if (pathString && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, imageClass,
-            "imageWithContentsOfFile:", 1, pathString, 0, 0, 0, &image,
-            logger, error)) return NO;
-    if (!image) {
-        uint64_t star = 0, configuration = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                stringClass, "stringWithUTF8String:", 1,
-                buffer + offsetStar, 0, 0, 0, &star, logger, error)) return NO;
-        if (configurationClass) {
-            arguments[0] = 100;
-            arguments[1] = 0;
-            if (!RCDuoRemoteDispatch(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, difftimeFn, arguments, 2, NULL, 0, NULL,
-                    logger, error, @"symbol-size") ||
-                !RCDuoRemoteMessage(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, configurationClass,
-                    "configurationWithPointSize:", 0, 0, 0, 0, 0,
-                    &configuration, logger, error)) return NO;
-        }
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                imageClass, configuration ?
-                    "systemImageNamed:withConfiguration:" :
-                    "systemImageNamed:", configuration ? 2 : 1,
-                star, configuration, 0, 0, &image, logger, error)) return NO;
-    }
-    if (!image) return NO;
-    uint64_t cgImage = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, image,
-            "CGImage", 0, 0, 0, 0, 0, &cgImage, logger, error)) return NO;
-    if (cgImage) {
-        arguments[0] = 2;
-        arguments[1] = 0;
-        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, difftimeFn, arguments,
-                2, NULL, 0, NULL, logger, error, @"image-scale")) return NO;
-        uint64_t scaled = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                imageClass, "imageWithCGImage:scale:orientation:", 2,
-                cgImage, 0, 0, 0, &scaled, logger, error)) return NO;
-        if (scaled) image = scaled;
-    }
-    uint64_t imageView = 0, layer = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend,
-            imageViewClass, "alloc", 0, 0, 0, 0, 0, &imageView, logger,
-            error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, imageView,
-            "initWithImage:", 1, image, 0, 0, 0, &imageView, logger,
-            error) || !imageView ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, window,
-            "addSubview:", 1, imageView, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, imageView,
-            "layer", 0, 0, 0, 0, 0, &layer, logger, error)) return NO;
-
-    uint64_t keyX = 0, keyY = 0, animationX = 0;
-    uint64_t number50 = 0, number325 = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-            "stringWithUTF8String:", 1, buffer + offsetKeyX, 0, 0, 0,
-            &keyX, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-            "stringWithUTF8String:", 1, buffer + offsetKeyY, 0, 0, 0,
-            &keyY, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend,
-            animationClass, "animationWithKeyPath:", 1, keyX, 0, 0, 0,
-            &animationX, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, numberClass,
-            "numberWithInt:", 1, 50, 0, 0, 0, &number50, logger, error))
-        return NO;
-    if (animationX && number50 && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, animationX,
-            "setFromValue:", 1, number50, 0, 0, 0, NULL, logger, error))
-        return NO;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, numberClass,
-            "numberWithInt:", 1, 325, 0, 0, 0, &number325, logger, error))
-        return NO;
-
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive,
-            RCDuoOverlayPhasePauseSeconds, difftimeFn, runLoopFn,
-            runLoopMode, logger, error, @"phase-2")) return NO;
-    if (progress) progress(3);
-
-    if (animationX && number325 && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, animationX, "setToValue:",
-            1, number325, 0, 0, 0, NULL, logger, error)) return NO;
-    arguments[0] = buffer + offsetDurationX;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, atofFn, arguments, 1,
-            NULL, 0, NULL, logger, error, @"duration-x") ||
-        (animationX && !RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, animationX, "setDuration:", 0, 0, 0, 0, 0, NULL,
-            logger, error))) return NO;
-    arguments[0] = 1000000000;
-    arguments[1] = 0;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, difftimeFn, arguments, 2,
-            NULL, 0, NULL, logger, error, @"repeat-duration-x") ||
-        (animationX && !RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, animationX, "setRepeatDuration:", 0, 0, 0, 0, 0,
-            NULL, logger, error)) ||
-        (animationX && !RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, animationX, "setAutoreverses:", 1, 1, 0, 0, 0,
-            NULL, logger, error))) return NO;
-
-    uint64_t timing = 0;
-    if (timingClass && linearName && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, timingClass,
-            "functionWithName:", 1, linearName, 0, 0, 0, &timing, logger,
-            error)) return NO;
-    if (animationX && timing && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, animationX,
-            "setTimingFunction:", 1, timing, 0, 0, 0, NULL, logger,
-            error)) return NO;
-
-    /* The remaining phase performs enough exception round trips to exceed
-     * SpringBoard's watchdog window on a busy device. Service its main run
-     * loop once here while the overlay is still hidden. */
     if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
-            runLoopMode, logger, error, @"phase-3-checkin")) return NO;
+            runLoopMode, logger, error, @"drift-download-checkin")) return NO;
+    if (progress) progress(3);
 
-    uint64_t keyBX = 0, keyBY = 0, animationY = 0, number617 = 0;
+    uint64_t fileURL = 0, item = 0, player = 0, looper = 0, layer = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-            "stringWithUTF8String:", 1, buffer + offsetKeyBX, 0, 0, 0,
-            &keyBX, logger, error) ||
+            exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
+            "fileURLWithPath:", 1, pathString, 0, 0, 0, &fileURL, logger,
+            error) || !fileURL ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
-            animationClass, "animationWithKeyPath:", 1, keyY, 0, 0, 0,
-            &animationY, logger, error)) return NO;
-    if (animationY && number50 && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, animationY,
-            "setFromValue:", 1, number50, 0, 0, 0, NULL, logger, error))
-        return NO;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, numberClass,
-            "numberWithInt:", 1, 617, 0, 0, 0, &number617, logger, error))
-        return NO;
-    if (animationY && number617 && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, animationY, "setToValue:",
-            1, number617, 0, 0, 0, NULL, logger, error)) return NO;
-    arguments[0] = buffer + offsetDurationY;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, atofFn, arguments, 1,
-            NULL, 0, NULL, logger, error, @"duration-y") ||
-        (animationY && !RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, animationY, "setDuration:", 0, 0, 0, 0, 0, NULL,
-            logger, error))) return NO;
-    arguments[0] = 1000000000;
-    arguments[1] = 0;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, difftimeFn, arguments, 2,
-            NULL, 0, NULL, logger, error, @"repeat-duration-y") ||
-        (animationY && !RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, animationY, "setRepeatDuration:", 0, 0, 0, 0, 0,
-            NULL, logger, error)) ||
-        (animationY && !RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, animationY, "setAutoreverses:", 1, 1, 0, 0, 0,
-            NULL, logger, error))) return NO;
-    if (animationY && timing && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, animationY,
-            "setTimingFunction:", 1, timing, 0, 0, 0, NULL, logger,
+            playerItemClass, "playerItemWithURL:", 1, fileURL, 0, 0, 0,
+            &item, logger, error) || !item ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            queuePlayerClass, "alloc", 0, 0, 0, 0, 0, &player, logger,
+            error) || !player ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "init", 0, 0, 0, 0, 0, &player, logger, error) || !player ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "setMuted:", 1, 1, 0, 0, 0, NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "setPreventsDisplaySleepDuringVideoPlayback:", 1, 0, 0, 0, 0,
+            NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, looperClass,
+            "playerLooperWithPlayer:templateItem:", 2, player, item, 0, 0,
+            &looper, logger, error) || !looper ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, looper,
+            "retain", 0, 0, 0, 0, 0, NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            playerLayerClass, "layerWithPlayer:", 1, player, 0, 0, 0, &layer,
+            logger, error) || !layer ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "setVideoGravity:", 1, gravityString, 0, 0, 0, NULL, logger,
             error)) return NO;
+
+    uint64_t app = 0, windows = 0, host = 0, rootVC = 0, rootView = 0;
+    uint64_t rootLayer = 0, hostLayer = 0, targetLayer = 0, boundsValue = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-            "stringWithUTF8String:", 1, buffer + offsetKeyBY, 0, 0, 0,
-            &keyBY, logger, error)) return NO;
-    if (layer && animationX && keyBX && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, layer,
-            "addAnimation:forKey:", 2, animationX, keyBX, 0, 0, NULL,
-            logger, error)) return NO;
-    if (layer && animationY && keyBY && !RCDuoRemoteMessage(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, objcMsgSend, layer,
-            "addAnimation:forKey:", 2, animationY, keyBY, 0, 0, NULL,
-            logger, error)) return NO;
+            exceptionPort, pending, pendingActive, objcMsgSend, appClass,
+            "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) || !app ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, app,
+            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, windows,
+            "firstObject", 0, 0, 0, 0, 0, &host, logger, error) || !host)
+        return NO;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, window,
-            "setHidden:", 1, 0, 0, 0, 0, NULL, logger, error)) return NO;
-    /* Do not enter another nested SpringBoard run loop after unhiding the
-     * window.  Restore the captured outer main-loop state immediately; that
-     * loop performs the normal CoreAnimation commit without keeping the
-     * watchdog dependency on this app alive. */
+            exceptionPort, pending, pendingActive, objcMsgSend, host,
+            "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error)) {
+        rootVC = 0;
+    }
+    if (rootVC &&
+        RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, rootVC,
+            "view", 0, 0, 0, 0, 0, &rootView, logger, error) && rootView &&
+        RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, rootView,
+            "layer", 0, 0, 0, 0, 0, &rootLayer, logger, error) && rootLayer) {
+        targetLayer = rootLayer;
+    } else if (RCDuoRemoteMessage(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            objcMsgSend, host, "layer", 0, 0, 0, 0, 0, &hostLayer, logger,
+            error) && hostLayer) {
+        targetLayer = hostLayer;
+    } else {
+        return NO;
+    }
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, host,
+            "valueForKey:", 1, boundsKey, 0, 0, 0, &boundsValue, logger,
+            error) || !boundsValue ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "setValue:forKey:", 2, boundsValue, frameKey, 0, 0, NULL, logger,
+            error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, targetLayer,
+            "insertSublayer:atIndex:", 2, layer, 0, 0, 0, NULL, logger,
+            error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
+
     RCLog(logger,
-        @"RC DUO CALL overlay=PASS window=0x%016llx image_view=0x%016llx restore=outer-run-loop",
-        window, imageView);
+        @"RC DUO CALL drift_video=PASS window=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
+        host, layer, player, remotePath);
     return YES;
 }
 

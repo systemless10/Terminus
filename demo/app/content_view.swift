@@ -7,25 +7,27 @@ struct ContentView: View {
         case kaslr = 1
         case exploit = 2
         case find = 3
-        case remote = 4        // remotecall'ing... (1/3)
+        case remote = 4
         case done = 5
         case failed = 6
-        case remote2 = 7       // remotecall'ing... (2/3)
-        case remote3 = 8       // remotecall'ing... (3/3)
+        case remote2 = 7
+        case remote3 = 8
     }
 
+    private let clips = ["Lagoon", "Ember", "Iris"]
     @State private var phase: Phase = .idle
+    @State private var selected = "Lagoon"
 
     private var title: String {
         switch phase {
-        case .idle: return "do it"
+        case .idle: return "Set video wallpaper"
         case .failed: return "failed — reboot and try again"
         case .kaslr: return "defeating kASLR..."
         case .exploit: return "running exploit..."
         case .find: return "finding SpringBoard..."
-        case .remote: return "remotecalling... (1/3)"
-        case .remote2: return "remotecalling... (2/3)"
-        case .remote3: return "remotecalling... (3/3)"
+        case .remote: return "sending video to SpringBoard... (1/3)"
+        case .remote2: return "downloading into SpringBoard... (2/3)"
+        case .remote3: return "installing player layer... (3/3)"
         case .done: return "done!"
         }
     }
@@ -39,21 +41,42 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack {
+        VStack(spacing: 18) {
             Spacer()
+            Text("Drift × Terminus")
+                .font(.title2.bold())
+            Text("Experimental video wallpaper for iPhone18,3 / iOS 27.0.1")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Picker("Sample loop", selection: $selected) {
+                ForEach(clips, id: \.self) { name in
+                    Text(name).tag(name)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(!isEnabled)
             Button(action: run) {
                 Text(title)
                     .foregroundColor(isBlue ? .blue : .primary)
             }
             .buttonStyle(.plain)
             .disabled(!isEnabled)
+            Text("After installation, press Home. A reboot/restart removes the current test wallpaper.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             Spacer()
         }
-        .navigationTitle("Demo")
+        .padding()
+        .navigationTitle("Drift")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--clip=") }) {
+                let name = String(arg.dropFirst("--clip=".count))
+                if clips.contains(name) { selected = name }
+            }
             if CommandLine.arguments.contains("--auto-run") {
-                // Give the first frame a moment to render before starting.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     run()
                 }
@@ -63,18 +86,19 @@ struct ContentView: View {
 
     private func run() {
         guard isEnabled else { return }
+        guard let url = Bundle.main.url(forResource: selected, withExtension: "mp4") else {
+            phase = .failed
+            return
+        }
         phase = .kaslr
-        // Long exploit phases: keep the display from sleeping mid-run.
         UIApplication.shared.isIdleTimerDisabled = true
-        RemoteCallRun { newPhase in
+        RemoteCallRunVideo(url.path) { newPhase in
             DispatchQueue.main.async {
                 if let mapped = Phase(rawValue: Int(newPhase.rawValue)) {
                     phase = mapped
                     if mapped == .failed {
                         UIApplication.shared.isIdleTimerDisabled = false
                     } else if mapped == .done {
-                        // Drop to the Home Screen so the SpringBoard overlay
-                        // is what remains on screen, then exit the app.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                             UIApplication.shared.perform(
                                 NSSelectorFromString("suspend"))

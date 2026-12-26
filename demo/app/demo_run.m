@@ -7,6 +7,11 @@
 #import "rc_compat.h"
 #import "remotecall.h"
 
+#import <arpa/inet.h>
+#import <netinet/in.h>
+#import <sys/socket.h>
+#import <unistd.h>
+
 static void DemoLog(NSString *line)
 {
     NSLog(@"[Demo] %@", line);
@@ -98,7 +103,7 @@ static BOOL RunLegacy(KRWInfo info, void (^report)(DemoPhase))
     return YES;
 }
 
-void RemoteCallRun(void (^phase)(DemoPhase))
+static void RunRemoteCallFlow(void (^phase)(DemoPhase))
 {
     void (^report)(DemoPhase) = [phase copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -145,5 +150,106 @@ void RemoteCallRun(void (^phase)(DemoPhase))
         BOOL passed = x1RemoteCall ? RunDuo(report) :
             RunLegacy(info, report);
         report(passed ? DemoPhaseDone : DemoPhaseFailed);
+    });
+}
+
+static int gDriftServerFD = -1;
+
+static void StopDriftVideoServer(void)
+{
+    int fd = gDriftServerFD;
+    gDriftServerFD = -1;
+    if (fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+    }
+}
+
+static BOOL StartDriftVideoServer(NSString *path, uint16_t *portOut)
+{
+    StopDriftVideoServer();
+    NSData *video = [NSData dataWithContentsOfFile:path];
+    if (!video.length) return NO;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        listen(fd, 4) != 0) {
+        close(fd);
+        return NO;
+    }
+    socklen_t len = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &len) != 0) {
+        close(fd);
+        return NO;
+    }
+    gDriftServerFD = fd;
+    uint16_t port = ntohs(addr.sin_port);
+    if (portOut) *portOut = port;
+    NSString *servedPath = [path copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        while (gDriftServerFD >= 0) {
+            int client = accept(fd, NULL, NULL);
+            if (client < 0) break;
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+            char request[2048];
+            (void)recv(client, request, sizeof(request) - 1, 0);
+            NSData *payload = [NSData dataWithContentsOfFile:servedPath];
+            NSString *header = [NSString stringWithFormat:
+                @"HTTP/1.0 200 OK\r\nContent-Type: video/mp4\r\n"
+                 "Content-Length: %lu\r\nConnection: close\r\n\r\n",
+                (unsigned long)payload.length];
+            NSData *head = [header dataUsingEncoding:NSUTF8StringEncoding];
+            const uint8_t *bytes = head.bytes;
+            size_t remaining = head.length;
+            while (remaining) {
+                ssize_t sent = send(client, bytes, remaining, 0);
+                if (sent <= 0) break;
+                bytes += sent;
+                remaining -= (size_t)sent;
+            }
+            bytes = payload.bytes;
+            remaining = payload.length;
+            while (remaining) {
+                ssize_t sent = send(client, bytes, remaining, 0);
+                if (sent <= 0) break;
+                bytes += sent;
+                remaining -= (size_t)sent;
+            }
+            close(client);
+        }
+    });
+    return YES;
+}
+
+void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase))
+{
+    void (^report)(DemoPhase) = [phase copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        uint16_t port = 0;
+        NSString *name = videoPath.lastPathComponent;
+        if (!name.length || !StartDriftVideoServer(videoPath, &port)) {
+            if (report) report(DemoPhaseFailed);
+            return;
+        }
+        NSString *url = [NSString stringWithFormat:
+            @"http://127.0.0.1:%u/%@", port, name];
+        setenv("DRIFT_VIDEO_URL", url.UTF8String, 1);
+        setenv("DRIFT_VIDEO_FILENAME", name.UTF8String, 1);
+        RunRemoteCallFlow(report);
+        StopDriftVideoServer();
+    });
+}
+
+void RemoteCallRun(void (^phase)(DemoPhase))
+{
+    void (^report)(DemoPhase) = [phase copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        RunRemoteCallFlow(report);
     });
 }

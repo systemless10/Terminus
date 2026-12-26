@@ -1,0 +1,52 @@
+name: Build Drift x Terminus unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - drift-video-wallpaper
+      - iphone18-3-24a446
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+      - name: Build Drift (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project demo/Demo.xcodeproj \
+            -target Demo \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            build | tee xcodebuild.log
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build -maxdepth 3 -name Demo.app -type d | head -n 1)
+          echo "APP=$APP"
+          test -d "$APP"
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry Drift-Terminus-unsigned.ipa Payload
+          shasum -a 256 Drift-Terminus-unsigned.ipa
+          ls -lh Drift-Terminus-unsigned.ipa
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drift-Terminus-unsigned-ipa
+          path: Drift-Terminus-unsigned.ipa
+          if-no-files-found: error

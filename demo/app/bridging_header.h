@@ -17,3 +17,7 @@ typedef NS_ENUM(NSInteger, DemoPhase) {
 /// overlay demo.  Executes on a background queue; the block is called on that
 /// queue and must hop to the main queue itself.
 void RemoteCallRun(void (^phase)(DemoPhase phase));
+
+/// Runs Terminus and installs the selected local video as a Drift wallpaper
+/// through SpringBoard RemoteCall.
+void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase phase));
