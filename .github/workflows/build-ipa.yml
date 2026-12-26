@@ -41,7 +41,7 @@ jobs:
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
-          APP=$(find build/Build/Products -maxdepth 3 -name Terminus.app -type d | head -n 1)
+          APP=$(find build -maxdepth 3 -name Terminus.app -type d | head -n 1)
           echo "APP=$APP"
           test -d "$APP"
           rm -rf Payload
