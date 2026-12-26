@@ -485,6 +485,27 @@ static double kstack_park(int n)
  * squeeze_hold() runs every groom tick and keeps the hold at that edge. */
 #define SQ_CHUNK (16u << 20)
 #define SQ_APP_MARGIN (384ull << 20)
+
+/* Keep proportional free-memory headroom on larger-RAM phones. On iOS 27
+ * 12 GB devices, holding memory down to the old 384 MB margin left almost no
+ * system free pages and Jetsam killed the frontmost app during the squeeze. */
+static size_t squeeze_margin(void)
+{
+	static size_t margin;
+	if (!margin) {
+		uint64_t mem = 0;
+		size_t len = sizeof(mem);
+		if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0 && mem) {
+			uint64_t m = mem / 8;
+			if (m < SQ_APP_MARGIN) m = SQ_APP_MARGIN;
+			if (m > (2ull << 30)) m = (2ull << 30);
+			margin = (size_t)m;
+		} else {
+			margin = SQ_APP_MARGIN;
+		}
+	}
+	return margin;
+}
 static void **sq;
 static volatile int sq_n;
 static int sq_cap;
@@ -536,7 +557,8 @@ static size_t squeeze(void)
 	if (!(sq = calloc((size_t)sq_cap, sizeof *sq)))
 		return 0;
 	uint64_t x = 0x243F6A8885A308D3ull ^ (uint64_t)getpid();
-	while (sq_n < sq_cap && os_proc_available_memory() > SQ_APP_MARGIN + SQ_CHUNK) {
+	size_t margin = squeeze_margin();
+	while (sq_n < sq_cap && os_proc_available_memory() > margin + SQ_CHUNK) {
 		uint64_t *p = mmap(NULL, SQ_CHUNK, PROT_READ | PROT_WRITE,
 				   MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p == MAP_FAILED)
@@ -557,12 +579,13 @@ static void squeeze_hold(void)
 	if (!sq)
 		return;
 	size_t avail = os_proc_available_memory();
-	if (avail < SQ_APP_MARGIN / 2 && sq_n > 0) {
+	size_t margin = squeeze_margin();
+	if (avail < margin / 2 && sq_n > 0) {
 		pthread_mutex_lock(&sq_lock);
 		munmap(sq[--sq_n], SQ_CHUNK);
 		sq[sq_n] = NULL;
 		pthread_mutex_unlock(&sq_lock);
-	} else if (avail > SQ_APP_MARGIN + SQ_CHUNK && sq_n < sq_cap) {
+	} else if (avail > margin + SQ_CHUNK && sq_n < sq_cap) {
 		uint64_t *p = mmap(NULL, SQ_CHUNK, PROT_READ | PROT_WRITE,
 				   MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p != MAP_FAILED) {
