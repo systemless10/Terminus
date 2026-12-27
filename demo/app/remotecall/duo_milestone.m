@@ -9292,7 +9292,8 @@ static BOOL RCDuoRunOverlay(
         if (error) *error = RCError(178, @"Home Screen view layer unavailable");
         return NO;
     }
-    uint64_t homeView = foundView, homeLayer = foundLayer, homeBounds = 0;
+    uint64_t homeVC = foundVC, homeView = foundView, homeLayer = foundLayer;
+    uint64_t homeBounds = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, homeView,
             "valueForKey:", 1, boundsKey3, 0, 0, 0, &homeBounds, logger,
