@@ -9147,8 +9147,14 @@ static BOOL RCDuoRunOverlay(
             "retain", 0, 0, 0, 0, 0, NULL, logger, error) ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
-            playerLayerClass, "layerWithPlayer:", 1, player, 0, 0, 0, &layer,
-            logger, error) || !layer ||
+            playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
+            error) || !layer ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, layer,
             "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
