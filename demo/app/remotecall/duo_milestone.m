@@ -9392,6 +9392,13 @@ static BOOL RCDuoRunOverlayInner(
         if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
                 runLoopMode, logger, error, @"widget-checkin")) return NO;
+        /* homeBoundsValue may have been an autoreleased NSValue released by the
+         * check-in's run-loop pool, so re-fetch it after the pause. */
+        uint64_t widgetBoundsValue = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, foundView,
+                "valueForKey:", 1, boundsKey3, 0, 0, 0, &widgetBoundsValue,
+                logger, error) || !widgetBoundsValue) return NO;
         /* Load WebKit inside SpringBoard, and locally so its classes/selectors
          * resolve to the same shared-cache entries. */
         arguments[0] = buffer + offsetWebKitPath;
@@ -9483,8 +9490,12 @@ static BOOL RCDuoRunOverlayInner(
                 exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
                 "setBounces:", 1, 0, 0, 0, 0, NULL, logger, error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
+                "setContentInsetAdjustmentBehavior:", 1, 2, 0, 0, 0, NULL,
+                logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "setValue:forKey:", 2, homeBoundsValue, frameKey3, 0, 0, NULL,
+                "setValue:forKey:", 2, widgetBoundsValue, frameKey3, 0, 0, NULL,
                 logger, error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
