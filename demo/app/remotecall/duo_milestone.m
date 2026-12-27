@@ -9015,9 +9015,7 @@ static BOOL RCDuoRunOverlayInner(
     RC_DUO_APPEND_NS(offsetWindow, @"window");
     RC_DUO_APPEND_NS(offsetRootVC, @"rootViewController");
     RC_DUO_APPEND_NS(offsetHomeClass, @"SBHomeScreenViewController");
-    RC_DUO_APPEND_NS(offsetLockClass, @"CSCoverSheetViewController");
     RC_DUO_APPEND_NS(offsetHomeWindowClass, @"SBHomeScreenWindow");
-    RC_DUO_APPEND_NS(offsetCoverWindowClass, @"SBCoverSheetWindow");
     RC_DUO_APPEND_NS(offsetTimerSel, @"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
     RC_DUO_APPEND_NS(offsetPlaySel, @"play");
     RC_DUO_APPEND_NS(offsetClassKey, @"class");
@@ -9196,16 +9194,12 @@ static BOOL RCDuoRunOverlayInner(
         return NO;
     }
 
-    uint64_t homeClass = 0, lockClass = 0;
+    uint64_t homeClass = 0;
     arguments[0] = buffer + offsetHomeClass;
     (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
         exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
         NULL, 0, &homeClass, logger, error, @"objc_getClass(SBHomeScreenViewController)");
-    arguments[0] = buffer + offsetLockClass;
-    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
-        NULL, 0, &lockClass, logger, error, @"objc_getClass(CSCoverSheetViewController)");
-    if (!homeClass && !lockClass) {
+    if (!homeClass) {
         if (error) *error = RCError(176, @"Home Screen classes unavailable");
         return NO;
     }
@@ -9235,27 +9229,20 @@ static BOOL RCDuoRunOverlayInner(
             exceptionPort, pending, pendingActive, objcMsgSend, windows,
             "valueForKey:", 1, rootVCKeyString, 0, 0, 0, &rootVCs, logger,
             error) || !rootVCs) return NO;
-    uint64_t homeIndex = UINT64_MAX, lockIndex = UINT64_MAX;
+    uint64_t homeIndex = UINT64_MAX;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, rootVCs,
             "valueForKey:", 1, classKey, 0, 0, 0, &rootVCClasses, logger,
             error) || !rootVCClasses) rootVCClasses = 0;
     if (rootVCClasses) {
-        if (homeClass)
-            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                rootVCClasses, "indexOfObject:", 1, homeClass, 0, 0, 0,
-                &homeIndex, logger, error);
-        if (lockClass)
-            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                rootVCClasses, "indexOfObject:", 1, lockClass, 0, 0, 0,
-                &lockIndex, logger, error);
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            rootVCClasses, "indexOfObject:", 1, homeClass, 0, 0, 0,
+            &homeIndex, logger, error);
     }
     if (homeIndex >= 64) homeIndex = UINT64_MAX;
-    if (lockIndex >= 64) lockIndex = UINT64_MAX;
 
-    uint64_t foundWin = 0, foundVC = 0, foundLockWin = 0, foundLockVC = 0;
+    uint64_t foundWin = 0, foundVC = 0;
     if (homeIndex != UINT64_MAX) {
         (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, windows,
@@ -9264,33 +9251,19 @@ static BOOL RCDuoRunOverlayInner(
             exceptionPort, pending, pendingActive, objcMsgSend, rootVCs,
             "objectAtIndex:", 1, homeIndex, 0, 0, 0, &foundVC, logger, error);
     }
-    if (lockIndex != UINT64_MAX) {
-        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, windows,
-            "objectAtIndex:", 1, lockIndex, 0, 0, 0, &foundLockWin, logger,
-            error);
-        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, rootVCs,
-            "objectAtIndex:", 1, lockIndex, 0, 0, 0, &foundLockVC, logger,
-            error);
-    }
-    if (!foundWin || !foundLockWin) {
-        /* Fallback: locate the windows by window class if VC classes differed. */
-        uint64_t homeWindowClass = 0, coverWindowClass = 0;
+    if (!foundWin) {
+        /* Fallback: locate the Home Screen window by window class. */
+        uint64_t homeWindowClass = 0;
         arguments[0] = buffer + offsetHomeWindowClass;
         (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
             NULL, 0, &homeWindowClass, logger, error, @"objc_getClass(SBHomeScreenWindow)");
-        arguments[0] = buffer + offsetCoverWindowClass;
-        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
-            NULL, 0, &coverWindowClass, logger, error, @"objc_getClass(SBCoverSheetWindow)");
         uint64_t winClasses = 0;
         if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, windows,
                 "valueForKey:", 1, classKey, 0, 0, 0, &winClasses, logger,
                 error) || !winClasses) return NO;
-        if (homeWindowClass && !foundWin) {
+        if (homeWindowClass) {
             (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, winClasses,
                 "indexOfObject:", 1, homeWindowClass, 0, 0, 0, &homeIndex,
@@ -9301,19 +9274,8 @@ static BOOL RCDuoRunOverlayInner(
                     objcMsgSend, windows, "objectAtIndex:", 1, homeIndex, 0, 0,
                     0, &foundWin, logger, error);
         }
-        if (coverWindowClass && !foundLockWin) {
-            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, winClasses,
-                "indexOfObject:", 1, coverWindowClass, 0, 0, 0, &lockIndex,
-                logger, error);
-            if (lockIndex < 64)
-                (void)RCDuoRemoteMessage(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending, pendingActive,
-                    objcMsgSend, windows, "objectAtIndex:", 1, lockIndex, 0, 0,
-                    0, &foundLockWin, logger, error);
-        }
     }
-    if (!foundWin && !foundLockWin) {
+    if (!foundWin) {
         if (error) *error = RCError(177, @"Home Screen window not found");
         return NO;
     }
@@ -9346,32 +9308,6 @@ static BOOL RCDuoRunOverlayInner(
         targetCount++;
     }
 
-    uint64_t lockView = 0, lockLayer = 0;
-    if (foundLockWin) {
-        if (foundLockVC) {
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, foundLockVC, "view", 0, 0, 0, 0, 0, &lockView,
-                logger, error);
-            if (lockView)
-                (void)RCDuoRemoteMessage(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, lockView, "layer", 0, 0, 0, 0,
-                    0, &lockLayer, logger, error);
-        }
-        if (!lockLayer) {
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, foundLockWin, "layer", 0, 0, 0, 0, 0, &lockLayer,
-                logger, error);
-            lockView = foundLockWin;
-        }
-        if (lockLayer) {
-            targetViews[targetCount] = lockView;
-            targetLayers[targetCount] = lockLayer;
-            targetCount++;
-        }
-    }
     if (!targetCount) {
         if (error) *error = RCError(178, @"Home Screen view layer unavailable");
         return NO;
@@ -9436,10 +9372,9 @@ static BOOL RCDuoRunOverlayInner(
         NULL, 0, &keepAliveTimer, logger, error, @"play-timer");
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS home=0x%016llx lock=0x%016llx homeIndex=%lld lockIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx path=%@ restore=outer-run-loop",
-        foundWin, foundLockWin,
+        @"RC DUO CALL drift_video=PASS home=0x%016llx mode=home-only homeIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx path=%@ restore=outer-run-loop",
+        foundWin,
         (long long)(homeIndex == UINT64_MAX ? -1 : (int64_t)homeIndex),
-        (long long)(lockIndex == UINT64_MAX ? -1 : (int64_t)lockIndex),
         (unsigned long)targetCount, lastLayer, player, keepAliveTimer,
         remotePath);
     return YES;
