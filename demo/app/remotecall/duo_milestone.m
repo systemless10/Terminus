@@ -8988,6 +8988,9 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_APPEND_NS(offsetSharedInstance, @"sharedInstance");
     RC_DUO_APPEND_NS(offsetHomeScreenVC, @"homeScreenViewController");
     RC_DUO_APPEND_NS(offsetRespondsToSelector, @"respondsToSelector:");
+    RC_DUO_APPEND_NS(offsetContentView, @"contentView");
+    RC_DUO_APPEND_NS(offsetWindow, @"window");
+    RC_DUO_APPEND_NS(offsetRootVC, @"rootViewController");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9199,7 +9202,70 @@ static BOOL RCDuoRunOverlay(
             2, NULL, 0, &iconController, logger, error,
             @"SBIconController sharedInstance") || !iconController) return NO;
 
-    uint64_t homeVC = iconController;
+    uint64_t contentViewSel = 0, windowSel = 0, rootVCSel = 0;
+    arguments[0] = buffer + offsetContentView;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &contentViewSel, logger, error,
+            @"sel_registerName(contentView)") || !contentViewSel) return NO;
+    arguments[0] = buffer + offsetWindow;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &windowSel, logger, error,
+            @"sel_registerName(window)") || !windowSel) return NO;
+    arguments[0] = buffer + offsetRootVC;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &rootVCSel, logger, error,
+            @"sel_registerName(rootViewController)") || !rootVCSel) return NO;
+
+    checkArgs[0] = iconController;
+    checkArgs[2] = contentViewSel;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
+            3, NULL, 0, &responds, logger, error,
+            @"SBIconController responds contentView") || !responds) {
+        if (error) *error = RCError(176,
+            @"contentView unavailable on SBIconController");
+        return NO;
+    }
+    uint64_t contentArgs[2] = { iconController, contentViewSel };
+    uint64_t contentView = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, contentArgs,
+            2, NULL, 0, &contentView, logger, error,
+            @"SBIconController contentView") || !contentView) return NO;
+
+    uint64_t window = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, contentView,
+            "window", 0, 0, 0, 0, 0, &window, logger, error) || !window)
+        return NO;
+
+    uint64_t rootVC = 0, homeVCSel = 0;
+    arguments[0] = buffer + offsetHomeScreenVC;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &homeVCSel, logger, error,
+            @"sel_registerName(homeScreenViewController)") || !homeVCSel)
+        return NO;
+    checkArgs[0] = window;
+    checkArgs[2] = homeVCSel;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
+            3, NULL, 0, &responds, logger, error,
+            @"window responds homeScreenViewController") || !responds) {
+        if (error) *error = RCError(177,
+            @"homeScreenViewController unavailable on SBHomeScreenWindow");
+        return NO;
+    }
+    uint64_t homeArgs[2] = { window, homeVCSel };
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
+            NULL, 0, &rootVC, logger, error,
+            @"window homeScreenViewController") || !rootVC) return NO;
+
+    uint64_t homeVC = rootVC;
     uint64_t homeView = 0, homeLayer = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, homeVC,
