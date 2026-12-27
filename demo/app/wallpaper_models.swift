@@ -24,6 +24,16 @@ struct LocalWallpaper: Identifiable, Hashable {
     let remoteThumbURL: URL?
 
     var isDeletable: Bool { source != .bundled }
+
+    /// Sidecar HEVC/60fps transcode created for oversized or high-frame-rate clips.
+    var optimizedURL: URL {
+        url.deletingPathExtension().appendingPathExtension("opt.mp4")
+    }
+
+    /// The file Drift previews, transfers, and installs into SpringBoard.
+    var playbackURL: URL {
+        FileManager.default.fileExists(atPath: optimizedURL.path) ? optimizedURL : url
+    }
 }
 
 private struct StoredWallpaperRecord: Codable {
@@ -219,6 +229,10 @@ final class WallpaperLibraryStore: ObservableObject {
             throw error
         }
 
+        // Transcode oversized / >60fps clips once on import so preview and
+        // SpringBoard playback stay smooth. Failure keeps the original file.
+        _ = try? await VideoOptimizer.shared.optimizedURLIfNeeded(for: destURL)
+
         let sizeBytes = (try? destURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let computedSize = ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file)
         let record = StoredWallpaperRecord(
@@ -343,5 +357,139 @@ struct LoopingVideoView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: LoopingPlayerUIView, coordinator: ()) {
         uiView.teardown()
+    }
+}
+
+
+// MARK: - Video Optimizer (HEVC 60 fps, display-friendly, no audio)
+
+actor VideoOptimizer {
+    static let shared = VideoOptimizer()
+
+    private var inFlight: [String: Task<URL, Error>] = [:]
+
+    func optimizedURLIfNeeded(for source: URL) async throws -> URL {
+        if source.pathExtension.lowercased() == "mp4" &&
+            source.deletingPathExtension().lastPathComponent.hasSuffix(".opt") {
+            return source
+        }
+        let destination = source.deletingPathExtension().appendingPathExtension("opt.mp4")
+        if FileManager.default.fileExists(atPath: destination.path) {
+            return destination
+        }
+        guard await Self.needsOptimization(source) else { return source }
+        if let existing = inFlight[source.path] {
+            return try await existing.value
+        }
+        let task = Task<URL, Error> {
+            try await Self.exportOptimized(source: source, destination: destination)
+        }
+        inFlight[source.path] = task
+        defer { inFlight[source.path] = nil }
+        return try await task.value
+    }
+
+    nonisolated static func needsOptimization(_ source: URL) async -> Bool {
+        let destination = source.deletingPathExtension().appendingPathExtension("opt.mp4")
+        if FileManager.default.fileExists(atPath: destination.path) { return false }
+        let asset = AVURLAsset(url: source)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
+            return false
+        }
+        let natural = (try? await track.load(.naturalSize)) ?? .zero
+        let transform = (try? await track.load(.preferredTransform)) ?? .identity
+        let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+        let display = CGRect(origin: .zero, size: natural).applying(transform)
+        let width = abs(display.width), height = abs(display.height)
+        if max(width, height) > 1920.5 { return true }
+        if fps > 60.5 { return true }
+        return false
+    }
+
+    nonisolated private static func exportOptimized(source: URL, destination: URL) async throws -> URL {
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard let videoTrack = tracks.first else {
+            throw NSError(domain: "DriftVideoOptimizer", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "No video track found."
+            ])
+        }
+        let duration = try await asset.load(.duration)
+        guard duration.isValid, duration.seconds > 0 else {
+            throw NSError(domain: "DriftVideoOptimizer", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Video has no duration."
+            ])
+        }
+        let natural = try await videoTrack.load(.naturalSize)
+        let preferred = try await videoTrack.load(.preferredTransform)
+        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let displayRect = CGRect(origin: .zero, size: natural).applying(preferred)
+        let displayW = max(1, abs(displayRect.width))
+        let displayH = max(1, abs(displayRect.height))
+        let maxSide = max(displayW, displayH)
+        let downscale: CGFloat = maxSide > 1920 ? 1920 / maxSide : 1
+        let targetW = max(2, Int((displayW * downscale).rounded() / 2) * 2)
+        let targetH = max(2, Int((displayH * downscale).rounded() / 2) * 2)
+        let targetFPS = max(1, min(60, nominalFPS > 0 ? nominalFPS : 60))
+
+        let composition = AVMutableComposition()
+        guard let compVideo = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw NSError(domain: "DriftVideoOptimizer", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Could not create video composition track."
+            ])
+        }
+        try compVideo.insertTimeRange(
+            CMTimeRange(start: .zero, duration: duration),
+            of: videoTrack,
+            at: .zero
+        )
+        compVideo.preferredTransform = .identity
+
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = CGSize(width: targetW, height: targetH)
+        videoComposition.frameDuration = CMTime(
+            value: 1,
+            timescale: CMTimeScale(Int32(targetFPS.rounded()))
+        )
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideo)
+
+        var transform = preferred.concatenating(CGAffineTransform(
+            translationX: -displayRect.origin.x,
+            y: -displayRect.origin.y
+        ))
+        let fitScale = min(CGFloat(targetW) / displayW, CGFloat(targetH) / displayH)
+        transform = transform.concatenating(CGAffineTransform(scaleX: fitScale, y: fitScale))
+        let scaledW = displayW * fitScale
+        let scaledH = displayH * fitScale
+        transform = transform.concatenating(CGAffineTransform(
+            translationX: (CGFloat(targetW) - scaledW) / 2,
+            y: (CGFloat(targetH) - scaledH) / 2
+        ))
+        layerInstruction.setTransform(transform, at: .zero)
+        instruction.layerInstructions = [layerInstruction]
+        videoComposition.instructions = [instruction]
+
+        let preset = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHEVC1920x1080) != nil
+            ? AVAssetExportPresetHEVC1920x1080
+            : AVAssetExportPreset1920x1080
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: preset) else {
+            throw NSError(domain: "DriftVideoOptimizer", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Video export session unavailable."
+            ])
+        }
+        try? FileManager.default.removeItem(at: destination)
+        exporter.outputURL = destination
+        exporter.outputFileType = .mp4
+        exporter.videoComposition = videoComposition
+        exporter.shouldOptimizeForNetworkUse = true
+        exporter.timeRange = CMTimeRange(start: .zero, duration: duration)
+        try await exporter.export(to: destination, as: .mp4)
+        return destination
     }
 }

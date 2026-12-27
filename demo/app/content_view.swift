@@ -104,7 +104,7 @@ enum PreviewTarget: Identifiable, Hashable {
 
     var streamURL: URL {
         switch self {
-        case .local(let w): return w.url
+        case .local(let w): return w.playbackURL
         case .remote(let f): return f.videoURL
         }
     }
@@ -186,7 +186,7 @@ private struct LibraryTabView: View {
                 if isImporting {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("Importing video…")
+                        Text("Importing & optimizing video…")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -364,13 +364,13 @@ private struct LocalWallpaperCard: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(isActive ? Color.white.opacity(0.55) : Color.white.opacity(0.08), lineWidth: isActive ? 1.5 : 0.5)
         )
-        .task(id: wallpaper.url) {
+        .task(id: wallpaper.playbackURL) {
             if let remoteThumb = wallpaper.remoteThumbURL,
                let cached = await ThumbnailCache.shared.remoteThumbnail(for: remoteThumb) {
                 thumbnail = cached
                 return
             }
-            thumbnail = await ThumbnailCache.shared.localVideoThumbnail(for: wallpaper.url)
+            thumbnail = await ThumbnailCache.shared.localVideoThumbnail(for: wallpaper.playbackURL)
         }
     }
 }
@@ -794,6 +794,7 @@ private struct WallpaperPreviewSheet: View {
     @State private var savedLocal: LocalWallpaper?
     @State private var errorMessage: String?
     @State private var applyStartedAt: Date?
+    @State private var isOptimizing = false
 
     private var effectiveLocal: LocalWallpaper? {
         if let savedLocal { return savedLocal }
@@ -808,8 +809,12 @@ private struct WallpaperPreviewSheet: View {
         return downloader.progressByID[f.id]
     }
 
+    private var previewVideoURL: URL {
+        effectiveLocal?.playbackURL ?? target.streamURL
+    }
+
     private var shouldPlayPreview: Bool {
-        scenePhase == .active && !applyPhase.isRunning
+        scenePhase == .active && !applyPhase.isRunning && !isOptimizing
     }
 
     var body: some View {
@@ -817,11 +822,24 @@ private struct WallpaperPreviewSheet: View {
             Color.black.ignoresSafeArea()
 
             if !applyPhase.isRunning {
-                LoopingVideoView(
-                    url: effectiveLocal?.url ?? target.streamURL,
-                    isPlaying: shouldPlayPreview
-                )
-                .ignoresSafeArea()
+                if isOptimizing {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(.white)
+                        Text("Optimizing video for iPhone…")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.9))
+                        Text("HEVC · 60 fps · audio removed")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                } else {
+                    LoopingVideoView(
+                        url: previewVideoURL,
+                        isPlaying: shouldPlayPreview
+                    )
+                    .ignoresSafeArea()
+                }
             }
 
             VStack(spacing: 0) {
@@ -880,6 +898,7 @@ private struct WallpaperPreviewSheet: View {
             Text(errorMessage ?? "")
         }
         .onAppear {
+            preparePreviewOptimization()
             if CommandLine.arguments.contains("--auto-run"), let local = effectiveLocal {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     applyLocalWallpaper(local)
@@ -1008,6 +1027,23 @@ private struct WallpaperPreviewSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else if isOptimizing {
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .tint(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Optimizing video for iPhone…")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                        Text("HEVC 60 fps · smaller transfer · smoother playback")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             } else if let progress = activeDownloadProgress {
                 VStack(spacing: 10) {
                     ProgressView(value: progress)
@@ -1088,6 +1124,8 @@ private struct WallpaperPreviewSheet: View {
         Task {
             do {
                 let tmpURL = try await downloader.download(item: item)
+                isOptimizing = true
+                defer { isOptimizing = false }
                 let saved = try await library.saveFromCatalogue(item, downloadedTempURL: tmpURL)
                 savedLocal = saved
                 if autoApply {
@@ -1097,6 +1135,25 @@ private struct WallpaperPreviewSheet: View {
                 return
             } catch {
                 errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func preparePreviewOptimization() {
+        guard applyPhase == .idle, !isOptimizing, let local = effectiveLocal else { return }
+        Task { @MainActor in
+            guard await VideoOptimizer.needsOptimization(local.url) else { return }
+            isOptimizing = true
+            defer { isOptimizing = false }
+            do {
+                _ = try await VideoOptimizer.shared.optimizedURLIfNeeded(for: local.url)
+                library.reload()
+                if let refreshed = library.wallpapers.first(where: { $0.id == local.id }) {
+                    savedLocal = refreshed
+                }
+            } catch {
+                // Keep the original video if optimization fails.
+                errorMessage = "Video optimization failed; using original: \(error.localizedDescription)"
             }
         }
     }
@@ -1112,7 +1169,7 @@ private struct WallpaperPreviewSheet: View {
         applyPhase = .kaslr
         UIApplication.shared.isIdleTimerDisabled = true
 
-        RemoteCallRunVideo(wallpaper.url.path) { newPhase in
+        RemoteCallRunVideo(wallpaper.playbackURL.path) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = ApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
                 if mapped != applyPhase {
