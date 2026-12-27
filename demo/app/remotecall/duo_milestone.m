@@ -9115,6 +9115,9 @@ static BOOL RCDuoRunOverlay(
                 retainedStrings3[i], "retain", 0, 0, 0, 0, 0, NULL, logger,
                 error)) return NO;
     }
+    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
+            runLoopMode, logger, error, @"strings-checkin")) return NO;
     if (!avHandle) {
         if (error) *error = RCError(172,
             @"SpringBoard could not load AVFoundation");
@@ -9154,52 +9157,11 @@ static BOOL RCDuoRunOverlay(
 
     uint64_t objcGetClassFn =
         (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "objc_getClass");
-    uint64_t selRegisterFn =
-        (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "sel_registerName");
-    if (!objcGetClassFn || !selRegisterFn) {
+    if (!objcGetClassFn) {
         if (error) *error = RCError(173,
             @"Objective-C runtime lookup symbols unavailable");
         return NO;
     }
-
-    uint64_t iconControllerClass = 0;
-    arguments[0] = buffer + offsetSBIconClass;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcGetClassFn, arguments,
-            1, NULL, 0, &iconControllerClass, logger, error,
-            @"objc_getClass(SBIconController)") || !iconControllerClass) {
-        if (error) *error = RCError(174,
-            @"SBIconController class was not found in SpringBoard");
-        return NO;
-    }
-    uint64_t sharedSel = 0, respondsSel = 0;
-    arguments[0] = buffer + offsetSharedInstance;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &sharedSel, logger, error,
-            @"sel_registerName(sharedInstance)") || !sharedSel) return NO;
-    arguments[0] = buffer + offsetRespondsToSelector;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &respondsSel, logger, error,
-            @"sel_registerName(respondsToSelector:)") || !respondsSel)
-        return NO;
-
-    uint64_t responds = 0, iconController = 0;
-    uint64_t checkArgs[3] = { iconControllerClass, respondsSel, sharedSel };
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
-            3, NULL, 0, &responds, logger, error,
-            @"SBIconController responds sharedInstance") || !responds) {
-        if (error) *error = RCError(175,
-            @"SBIconController sharedInstance unavailable");
-        return NO;
-    }
-    uint64_t sharedArgs[2] = { iconControllerClass, sharedSel };
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, sharedArgs,
-            2, NULL, 0, &iconController, logger, error,
-            @"SBIconController sharedInstance") || !iconController) return NO;
 
     uint64_t homeClass = 0, lockClass = 0, homeWindowClass = 0;
     arguments[0] = buffer + offsetHomeClass;
@@ -9234,6 +9196,9 @@ static BOOL RCDuoRunOverlay(
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, windows,
             "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
+    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
+            runLoopMode, logger, error, @"scan-start-checkin")) return NO;
 
     uint64_t foundWin = 0, foundVC = 0, foundView = 0, foundLayer = 0;
     for (uint64_t index = 0; index < windowCount && index < 64; ++index) {
@@ -9271,6 +9236,9 @@ static BOOL RCDuoRunOverlay(
         if (error) *error = RCError(177, @"Home Screen window not found");
         return NO;
     }
+    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
+            runLoopMode, logger, error, @"install-checkin")) return NO;
     if (foundVC) {
         if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, foundVC,
@@ -9327,8 +9295,8 @@ static BOOL RCDuoRunOverlay(
             "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS class=0x%016llx controller=0x%016llx view=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
-        iconControllerClass, homeVC, homeView, layer, player, remotePath);
+        @"RC DUO CALL drift_video=PASS controller=0x%016llx view=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
+        homeVC, homeView, layer, player, remotePath);
     return YES;
 }
 
