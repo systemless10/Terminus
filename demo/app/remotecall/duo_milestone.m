@@ -9049,6 +9049,19 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_STRING(frameKey, offsetFrameKey);
     RC_DUO_STRING(boundsKey, offsetBoundsKey);
 #undef RC_DUO_STRING
+    /* These remote NSStrings are autoreleased in SpringBoard. Retain them so
+     * the run-loop check-in pause's autorelease pool cannot free them before
+     * Phase 3 uses them. */
+    uint64_t retainedStrings[] = {
+        urlString, dirString, pathString, gravityString, frameKey, boundsKey
+    };
+    for (size_t i = 0; i < sizeof(retainedStrings) / sizeof(retainedStrings[0]); ++i) {
+        if (retainedStrings[i] &&
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                retainedStrings[i], "retain", 0, 0, 0, 0, 0, NULL, logger,
+                error)) return NO;
+    }
 
     uint64_t fileManager = 0, remoteURL = 0, videoData = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
