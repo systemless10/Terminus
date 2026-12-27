@@ -8660,7 +8660,7 @@ cleanup:
 
 enum {
     RCDuoOverlaySpillBytes = 80,
-    RCDuoOverlayTableMax = 0x140,
+    RCDuoOverlayTableMax = 0x300,
     RCDuoOverlayPhasePauseSeconds = 12,
 };
 
@@ -8984,11 +8984,10 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_APPEND_NS(offsetBoundsKey, @"bounds");
     RC_DUO_APPEND_NS(offsetAVPath,
         @"/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
-    RC_DUO_APPEND_NS(offsetHomeClass, @"SBHomeScreenViewController");
-    RC_DUO_APPEND_NS(offsetLockClass, @"CSCoverSheetViewController");
     RC_DUO_APPEND_NS(offsetSBIconClass, @"SBIconController");
     RC_DUO_APPEND_NS(offsetSharedInstance, @"sharedInstance");
     RC_DUO_APPEND_NS(offsetHomeScreenVC, @"homeScreenViewController");
+    RC_DUO_APPEND_NS(offsetRespondsToSelector, @"respondsToSelector:");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9171,7 +9170,7 @@ static BOOL RCDuoRunOverlay(
             @"SBIconController class was not found in SpringBoard");
         return NO;
     }
-    uint64_t sharedSel = 0, homeVCSel = 0;
+    uint64_t sharedSel = 0, homeVCSel = 0, respondsSel = 0;
     arguments[0] = buffer + offsetSharedInstance;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, selRegisterFn, arguments,
@@ -9183,32 +9182,41 @@ static BOOL RCDuoRunOverlay(
             1, NULL, 0, &homeVCSel, logger, error,
             @"sel_registerName(homeScreenViewController)") || !homeVCSel)
         return NO;
-
-    uint64_t sharedArgs[3] = { iconControllerClass, sharedSel, 0 };
-    uint64_t responds = 0, iconController = 0;
+    arguments[0] = buffer + offsetRespondsToSelector;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, sharedArgs,
-            2, NULL, 0, &responds, logger, error,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &respondsSel, logger, error,
+            @"sel_registerName(respondsToSelector:)") || !respondsSel)
+        return NO;
+
+    uint64_t responds = 0, iconController = 0;
+    uint64_t checkArgs[3] = { iconControllerClass, respondsSel, sharedSel };
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
+            3, NULL, 0, &responds, logger, error,
             @"SBIconController responds sharedInstance") || !responds) {
         if (error) *error = RCError(175,
             @"SBIconController sharedInstance unavailable");
         return NO;
     }
+    uint64_t sharedArgs[2] = { iconControllerClass, sharedSel };
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, sharedArgs,
             2, NULL, 0, &iconController, logger, error,
             @"SBIconController sharedInstance") || !iconController) return NO;
 
-    uint64_t homeArgs[3] = { iconController, homeVCSel, 0 };
+    checkArgs[0] = iconController;
+    checkArgs[2] = homeVCSel;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
-            NULL, 0, &responds, logger, error,
+            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
+            3, NULL, 0, &responds, logger, error,
             @"SBIconController responds homeScreenViewController") ||
         !responds) {
         if (error) *error = RCError(176,
             @"homeScreenViewController unavailable on SBIconController");
         return NO;
     }
+    uint64_t homeArgs[2] = { iconController, homeVCSel };
     uint64_t homeVC = 0;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
