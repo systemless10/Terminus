@@ -8660,7 +8660,7 @@ cleanup:
 
 enum {
     RCDuoOverlaySpillBytes = 80,
-    RCDuoOverlayTableMax = 0x400,
+    RCDuoOverlayTableMax = 0x500,
     RCDuoOverlayPhasePauseSeconds = 12,
 };
 
@@ -8955,12 +8955,13 @@ static BOOL RCDuoRunOverlay(
         return NO;
     }
     uint64_t appClass = RCDuoClass(signer, "UIApplication");
+    uint64_t timerClass = RCDuoClass(signer, "NSTimer");
     uint64_t stringClass = RCDuoClass(signer, "NSString");
     uint64_t fileManagerClass = RCDuoClass(signer, "NSFileManager");
     uint64_t urlClass = RCDuoClass(signer, "NSURL");
     uint64_t dataClass = RCDuoClass(signer, "NSData");
-    if (!appClass || !stringClass || !fileManagerClass || !urlClass ||
-        !dataClass) {
+    if (!appClass || !timerClass || !stringClass || !fileManagerClass ||
+        !urlClass || !dataClass) {
         if (error) *error = RCError(165,
             @"Drift/UIKit class resolution failed");
         return NO;
@@ -8994,13 +8995,16 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_APPEND_NS(offsetHomeClass, @"SBHomeScreenViewController");
     RC_DUO_APPEND_NS(offsetLockClass, @"CSCoverSheetViewController");
     RC_DUO_APPEND_NS(offsetHomeWindowClass, @"SBHomeScreenWindow");
+    RC_DUO_APPEND_NS(offsetCoverWindowClass, @"SBCoverSheetWindow");
+    RC_DUO_APPEND_NS(offsetTimerSel, @"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
+    RC_DUO_APPEND_NS(offsetPlaySel, @"play");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
     uint64_t result = 0;
     uint64_t arguments[8] = {0};
     if (progress) progress(1);
-    arguments[0] = 0x400;
+    arguments[0] = 0x600;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, mallocFn, arguments, 1,
             NULL, 0, &result, logger, error, @"malloc")) return NO;
@@ -9008,7 +9012,7 @@ static BOOL RCDuoRunOverlay(
     if (!buffer) return NO;
     arguments[0] = buffer;
     arguments[1] = 0;
-    arguments[2] = 0x400;
+    arguments[2] = 0x600;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, memsetFn, arguments, 3,
             NULL, 0, NULL, logger, error, @"memset")) return NO;
@@ -9157,7 +9161,9 @@ static BOOL RCDuoRunOverlay(
 
     uint64_t objcGetClassFn =
         (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "objc_getClass");
-    if (!objcGetClassFn) {
+    uint64_t selRegisterFn =
+        (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "sel_registerName");
+    if (!objcGetClassFn || !selRegisterFn) {
         if (error) *error = RCError(173,
             @"Objective-C runtime lookup symbols unavailable");
         return NO;
@@ -9176,6 +9182,11 @@ static BOOL RCDuoRunOverlay(
     (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
         exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
         NULL, 0, &homeWindowClass, logger, error, @"objc_getClass(SBHomeScreenWindow)");
+    uint64_t coverWindowClass = 0;
+    arguments[0] = buffer + offsetCoverWindowClass;
+    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+        NULL, 0, &coverWindowClass, logger, error, @"objc_getClass(SBCoverSheetWindow)");
     if (!homeClass && !homeWindowClass) {
         if (error) *error = RCError(176, @"Home Screen classes unavailable");
         return NO;
@@ -9200,7 +9211,8 @@ static BOOL RCDuoRunOverlay(
             exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
             runLoopMode, logger, error, @"scan-start-checkin")) return NO;
 
-    uint64_t foundWin = 0, foundVC = 0, foundView = 0, foundLayer = 0;
+    uint64_t foundWin = 0, foundVC = 0;
+    uint64_t foundLockWin = 0, foundLockVC = 0;
     for (uint64_t index = 0; index < windowCount && index < 64; ++index) {
         if (index && (index % 4) == 0) {
             if (!RCDuoRemotePhasePause(signer, targetThread,
@@ -9213,24 +9225,39 @@ static BOOL RCDuoRunOverlay(
                 exceptionPort, pending, pendingActive, objcMsgSend, windows,
                 "objectAtIndex:", 1, index, 0, 0, 0, &win, logger,
                 error) || !win) continue;
-        uint64_t isHomeWindow = 0, isHomeVC = 0;
+        uint64_t isHomeWindow = 0, isCoverWindow = 0, isHomeVC = 0, isLockVC = 0;
         if (homeWindowClass)
             (void)RCDuoRemoteMessage(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
                 objcMsgSend, win, "isKindOfClass:", 1, homeWindowClass, 0, 0,
                 0, &isHomeWindow, logger, error);
+        if (coverWindowClass)
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, win, "isKindOfClass:", 1, coverWindowClass, 0, 0,
+                0, &isCoverWindow, logger, error);
         (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, win,
             "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error);
-        if (!isHomeWindow && rootVC && homeClass)
+        if (rootVC && homeClass)
             (void)RCDuoRemoteMessage(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
                 objcMsgSend, rootVC, "isKindOfClass:", 1, homeClass, 0, 0,
                 0, &isHomeVC, logger, error);
-        if (!isHomeWindow && !isHomeVC) continue;
-        foundWin = win;
-        foundVC = rootVC;
-        break;
+        if (rootVC && lockClass)
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, rootVC, "isKindOfClass:", 1, lockClass, 0, 0,
+                0, &isLockVC, logger, error);
+        if (!foundWin && (isHomeWindow || isHomeVC)) {
+            foundWin = win;
+            foundVC = rootVC;
+        }
+        if (!foundLockWin && (isCoverWindow || isLockVC)) {
+            foundLockWin = win;
+            foundLockVC = rootVC;
+        }
+        if (foundWin && foundLockWin) break;
     }
     if (!foundWin) {
         if (error) *error = RCError(177, @"Home Screen window not found");
@@ -9239,16 +9266,19 @@ static BOOL RCDuoRunOverlay(
     if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
             runLoopMode, logger, error, @"install-checkin")) return NO;
+
+    uint64_t targetViews[2] = {0}, targetLayers[2] = {0};
+    NSUInteger targetCount = 0;
+    uint64_t foundView = 0, foundLayer = 0;
     if (foundVC) {
-        if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, foundVC,
-                "view", 0, 0, 0, 0, 0, &foundView, logger, error) &&
-            foundView) {
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, foundVC,
+            "view", 0, 0, 0, 0, 0, &foundView, logger, error);
+        if (foundView)
             (void)RCDuoRemoteMessage(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
                 objcMsgSend, foundView, "layer", 0, 0, 0, 0, 0, &foundLayer,
                 logger, error);
-        }
     }
     if (!foundLayer) {
         (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
@@ -9256,47 +9286,105 @@ static BOOL RCDuoRunOverlay(
             "layer", 0, 0, 0, 0, 0, &foundLayer, logger, error);
         foundView = foundWin;
     }
-    if (!foundLayer) {
+    if (foundLayer) {
+        targetViews[targetCount] = foundView;
+        targetLayers[targetCount] = foundLayer;
+        targetCount++;
+    }
+
+    uint64_t lockView = 0, lockLayer = 0;
+    if (foundLockWin) {
+        if (foundLockVC) {
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, foundLockVC, "view", 0, 0, 0, 0, 0, &lockView,
+                logger, error);
+            if (lockView)
+                (void)RCDuoRemoteMessage(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, lockView, "layer", 0, 0, 0, 0,
+                    0, &lockLayer, logger, error);
+        }
+        if (!lockLayer) {
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, foundLockWin, "layer", 0, 0, 0, 0, 0, &lockLayer,
+                logger, error);
+            lockView = foundLockWin;
+        }
+        if (lockLayer) {
+            targetViews[targetCount] = lockView;
+            targetLayers[targetCount] = lockLayer;
+            targetCount++;
+        }
+    }
+    if (!targetCount) {
         if (error) *error = RCError(178, @"Home Screen view layer unavailable");
         return NO;
     }
-    uint64_t homeVC = foundVC, homeView = foundView, homeLayer = foundLayer;
-    uint64_t homeBounds = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeView,
-            "valueForKey:", 1, boundsKey3, 0, 0, 0, &homeBounds, logger,
-            error) || !homeBounds) return NO;
 
-    uint64_t layer = 0;
+    uint64_t lastLayer = 0;
+    for (NSUInteger ti = 0; ti < targetCount; ++ti) {
+        uint64_t boundsValue = 0, layer = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                targetViews[ti], "valueForKey:", 1, boundsKey3, 0, 0, 0,
+                &boundsValue, logger, error) || !boundsValue ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
+                error) || !layer ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
+                error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setValue:forKey:", 2, boundsValue, frameKey3, 0, 0, NULL,
+                logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                targetLayers[ti], "insertSublayer:atIndex:", 2, layer, 0, 0,
+                0, NULL, logger, error)) continue;
+        lastLayer = layer;
+    }
+    if (!lastLayer) return NO;
+
+    uint64_t playSel = 0, timerSel = 0;
+    arguments[0] = buffer + offsetPlaySel;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &playSel, logger, error,
+            @"sel_registerName(play)") || !playSel) return NO;
+    arguments[0] = buffer + offsetTimerSel;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &timerSel, logger, error,
+            @"sel_registerName(timer)") || !timerSel) return NO;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend,
-            playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
-            error) || !layer ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
-            error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setValue:forKey:", 2, homeBounds, frameKey3, 0, 0, NULL, logger,
-            error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeLayer,
-            "insertSublayer:atIndex:", 2, layer, 0, 0, 0, NULL, logger,
-            error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, player,
             "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
+    arguments[0] = 1;
+    arguments[1] = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, difftimeFn, arguments, 2,
+            NULL, 0, NULL, logger, error, @"timer-interval")) return NO;
+    uint64_t timerArgs[6] = { timerClass, timerSel, player, playSel, 0, 1 };
+    uint64_t keepAliveTimer = 0;
+    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcMsgSend, timerArgs, 6,
+        NULL, 0, &keepAliveTimer, logger, error, @"play-timer");
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS controller=0x%016llx view=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
-        homeVC, homeView, layer, player, remotePath);
+        @"RC DUO CALL drift_video=PASS home=0x%016llx lock=0x%016llx targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx path=%@ restore=outer-run-loop",
+        foundWin, foundLockWin, (unsigned long)targetCount, lastLayer, player,
+        keepAliveTimer, remotePath);
     return YES;
 }
 
