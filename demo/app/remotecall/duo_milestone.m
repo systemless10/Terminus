@@ -9151,15 +9151,6 @@ static BOOL RCDuoRunOverlay(
             exceptionPort, pending, pendingActive, objcMsgSend, looper,
             "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
-    uint64_t app = 0, windows = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, appClass,
-            "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) || !app ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, app,
-            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows)
-        return NO;
-
     uint64_t objcGetClassFn =
         (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "objc_getClass");
     uint64_t selRegisterFn =
@@ -9239,37 +9230,8 @@ static BOOL RCDuoRunOverlay(
             "valueForKey:", 1, boundsKey3, 0, 0, 0, &homeBounds, logger,
             error) || !homeBounds) return NO;
 
-    uint64_t fileURL = 0, item = 0, player = 0, looper = 0, layer = 0;
+    uint64_t layer = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
-            "fileURLWithPath:", 1, pathString3, 0, 0, 0, &fileURL, logger,
-            error) || !fileURL ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend,
-            playerItemClass, "playerItemWithURL:", 1, fileURL, 0, 0, 0,
-            &item, logger, error) || !item ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend,
-            queuePlayerClass, "alloc", 0, 0, 0, 0, 0, &player, logger,
-            error) || !player ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, player,
-            "init", 0, 0, 0, 0, 0, &player, logger, error) || !player ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, player,
-            "setMuted:", 1, 1, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, player,
-            "setPreventsDisplaySleepDuringVideoPlayback:", 1, 0, 0, 0, 0,
-            NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, looperClass,
-            "playerLooperWithPlayer:templateItem:", 2, player, item, 0, 0,
-            &looper, logger, error) || !looper ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, looper,
-            "retain", 0, 0, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
             playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
             error) || !layer ||
