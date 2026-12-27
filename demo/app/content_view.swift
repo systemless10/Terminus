@@ -901,7 +901,7 @@ private struct WallpaperPreviewSheet: View {
             Text(errorMessage ?? "")
         }
         .onAppear {
-            preparePreviewOptimization()
+            prepareVideoOptions()
             if CommandLine.arguments.contains("--auto-run"), let local = effectiveLocal {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     applyLocalWallpaper(local)
@@ -1156,35 +1156,26 @@ private struct WallpaperPreviewSheet: View {
         Task {
             do {
                 let tmpURL = try await downloader.download(item: item)
-                isOptimizing = true
-                let saved: LocalWallpaper
-                do {
-                    saved = try await library.saveFromCatalogue(item, downloadedTempURL: tmpURL)
-                } catch {
-                    isOptimizing = false
-                    throw error
-                }
-                isOptimizing = false
+                let saved = try await library.saveFromCatalogue(item, downloadedTempURL: tmpURL)
                 savedLocal = saved
                 if autoApply {
                     applyLocalWallpaper(saved)
                 } else {
-                    preparePreviewOptimization()
+                    prepareVideoOptions()
                 }
             } catch let urlError as URLError where urlError.code == .cancelled {
                 return
             } catch {
-                isOptimizing = false
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     private func frameRateKey(for local: LocalWallpaper) -> String {
-        "drift_fps_\(local.url.lastPathComponent)"
+        "drift_fps_v2_\(local.url.lastPathComponent)"
     }
 
-    private func preparePreviewOptimization() {
+    private func prepareVideoOptions() {
         guard applyPhase == .idle, let local = effectiveLocal else { return }
         Task { @MainActor in
             guard let info = await VideoOptimizer.sourceInfo(for: local.url) else { return }
@@ -1194,20 +1185,17 @@ private struct WallpaperPreviewSheet: View {
             let key = frameRateKey(for: local)
             let stored = UserDefaults.standard.integer(forKey: key)
             let target: Int
-            if stored > 0 && (options.isEmpty || options.contains(stored)) {
+            if stored > 0 && options.contains(stored),
+               stored < info.defaultFrameRate,
+               FileManager.default.fileExists(atPath: local.optimizedURL.path) {
                 target = stored
             } else {
                 target = info.defaultFrameRate
-                if !options.isEmpty {
-                    UserDefaults.standard.set(target, forKey: key)
-                }
+                UserDefaults.standard.removeObject(forKey: key)
             }
             selectedFrameRate = target
-            let needs = VideoOptimizer.needsTranscode(info, targetFPS: target)
-            let destExists = FileManager.default.fileExists(atPath: local.optimizedURL.path)
-            if needs && !destExists {
-                await runOptimization(local: local, fps: target, forceReencode: false)
-            }
+            // Never auto-transcode on open: the original 120/60 fps file plays
+            // untouched until the user explicitly picks a lower frame rate.
         }
     }
 
@@ -1215,7 +1203,18 @@ private struct WallpaperPreviewSheet: View {
         guard fps != selectedFrameRate, !isOptimizing, applyPhase == .idle,
               let local = effectiveLocal else { return }
         selectedFrameRate = fps
-        UserDefaults.standard.set(fps, forKey: frameRateKey(for: local))
+        let key = frameRateKey(for: local)
+        let keepSource = Double(fps) >= sourceFrameRate - 0.5
+        if keepSource {
+            UserDefaults.standard.removeObject(forKey: key)
+            try? FileManager.default.removeItem(at: local.optimizedURL)
+            library.reload()
+            if let refreshed = library.wallpapers.first(where: { $0.id == local.id }) {
+                savedLocal = refreshed
+            }
+            return
+        }
+        UserDefaults.standard.set(fps, forKey: key)
         Task { @MainActor in
             await runOptimization(local: local, fps: fps, forceReencode: true)
         }
@@ -1237,6 +1236,7 @@ private struct WallpaperPreviewSheet: View {
             }
         } catch {
             // Keep the original video if optimization fails.
+            try? FileManager.default.removeItem(at: local.optimizedURL)
             errorMessage = "Video optimization failed; using original: \(error.localizedDescription)"
         }
     }

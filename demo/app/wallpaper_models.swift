@@ -1,8 +1,11 @@
 import AVFoundation
+import CoreMedia
+import CoreVideo
 import CoreTransferable
 import Foundation
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 // MARK: - Local Wallpaper Model & Store
@@ -27,7 +30,7 @@ struct LocalWallpaper: Identifiable, Hashable {
 
     /// Sidecar HEVC/60fps transcode created for oversized or high-frame-rate clips.
     var optimizedURL: URL {
-        url.deletingPathExtension().appendingPathExtension("opt.mp4")
+        url.deletingPathExtension().appendingPathExtension("opt2.mp4")
     }
 
     /// The file Drift previews, transfers, and installs into SpringBoard.
@@ -229,10 +232,6 @@ final class WallpaperLibraryStore: ObservableObject {
             throw error
         }
 
-        // Transcode oversized / >60fps clips once on import so preview and
-        // SpringBoard playback stay smooth. Failure keeps the original file.
-        _ = try? await VideoOptimizer.shared.optimizedURLIfNeeded(for: destURL)
-
         let sizeBytes = (try? destURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let computedSize = ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file)
         let record = StoredWallpaperRecord(
@@ -361,7 +360,7 @@ struct LoopingVideoView: UIViewRepresentable {
 }
 
 
-// MARK: - Video Optimizer (HEVC, audio removed, display-friendly)
+// MARK: - Video Optimizer (optional HEVC high-quality, user-selected FPS)
 
 struct VideoSourceInfo: Sendable {
     let frameRate: Double
@@ -370,16 +369,20 @@ struct VideoSourceInfo: Sendable {
 
     var maxDimension: CGFloat { max(width, height) }
 
-    /// Frame rates the user can choose for this source.
+    /// Frame rates the user can choose for this source. The source's own FPS
+    /// is always available and keeps the original untouched file.
     var availableFrameRates: [Int] {
-        if frameRate >= 90 { return [30, 60, 120] }
-        if frameRate >= 45 { return [30, 60] }
-        return []
+        var rates: [Int] = []
+        let source = max(1, min(120, Int(frameRate.rounded())))
+        if frameRate >= 90 { rates = [30, 60, 120] }
+        else if frameRate >= 45 { rates = [30, 60] }
+        if !rates.contains(source) && !rates.isEmpty { rates.append(source); rates.sort() }
+        return rates
     }
 
+    /// Default keeps the source frame rate so nothing is auto-degraded.
     var defaultFrameRate: Int {
-        if frameRate >= 45 { return 60 }
-        return max(1, Int(frameRate.rounded()))
+        max(1, min(120, Int(frameRate.rounded())))
     }
 }
 
@@ -406,21 +409,20 @@ actor VideoOptimizer {
         )
     }
 
+    /// Only transcode when the user explicitly picked a lower frame rate.
     nonisolated static func needsTranscode(_ info: VideoSourceInfo, targetFPS: Int) -> Bool {
-        if info.maxDimension > 1920.5 { return true }
-        if info.frameRate > Double(targetFPS) + 0.5 { return true }
-        return false
+        return Double(targetFPS) < info.frameRate - 0.5
     }
 
-    /// Returns an optimized sidecar URL when needed. `fps` nil uses the default
-    /// (60 for 60/120 fps sources, otherwise the source frame rate).
+    /// Returns an optimized sidecar URL when the user chose a lower FPS, or
+    /// the original URL when the source frame rate is kept.
     func optimizedURLIfNeeded(for source: URL, fps: Int? = nil,
                              forceReencode: Bool = false) async throws -> URL {
         if source.pathExtension.lowercased() == "mp4" &&
-            source.deletingPathExtension().lastPathComponent.hasSuffix(".opt") {
+            source.deletingPathExtension().lastPathComponent.hasSuffix(".opt2") {
             return source
         }
-        let destination = source.deletingPathExtension().appendingPathExtension("opt.mp4")
+        let destination = source.deletingPathExtension().appendingPathExtension("opt2.mp4")
         if forceReencode {
             try? FileManager.default.removeItem(at: destination)
         } else if FileManager.default.fileExists(atPath: destination.path) {
@@ -462,14 +464,41 @@ actor VideoOptimizer {
         }
         let natural = try await videoTrack.load(.naturalSize)
         let preferred = try await videoTrack.load(.preferredTransform)
+
+        // Encode at the device's native portrait screen resolution with
+        // aspect-fill cropping (matching AVPlayerLayer.resizeAspectFill), so
+        // the result stays pixel-sharp while using far fewer pixels than 4K.
+        let screenSize = await MainActor.run { () -> CGSize in
+            let bounds = UIScreen.main.nativeBounds.size
+            if bounds.width > 0 && bounds.height > 0 { return bounds }
+            return CGSize(width: 1206, height: 2622)
+        }
+        var targetW = Int(screenSize.width.rounded())
+        var targetH = Int(screenSize.height.rounded())
+        if targetW < targetH {
+            // nativeBounds is portrait on iPhone; keep it that way.
+        } else {
+            swap(&targetW, &targetH)
+        }
+        if targetW % 2 != 0 { targetW += 1 }
+        if targetH % 2 != 0 { targetH += 1 }
+        let clampedFPS = max(1, min(120, targetFPS))
+
         let displayRect = CGRect(origin: .zero, size: natural).applying(preferred)
         let displayW = max(1, abs(displayRect.width))
         let displayH = max(1, abs(displayRect.height))
-        let maxSide = max(displayW, displayH)
-        let downscale: CGFloat = maxSide > 1920 ? 1920 / maxSide : 1
-        let targetW = max(2, Int((displayW * downscale).rounded() / 2) * 2)
-        let targetH = max(2, Int((displayH * downscale).rounded() / 2) * 2)
-        let clampedFPS = max(1, min(120, targetFPS))
+        let fillScale = max(CGFloat(targetW) / displayW, CGFloat(targetH) / displayH)
+        var transform = preferred.concatenating(CGAffineTransform(
+            translationX: -displayRect.origin.x,
+            y: -displayRect.origin.y
+        ))
+        transform = transform.concatenating(CGAffineTransform(scaleX: fillScale, y: fillScale))
+        let scaledW = displayW * fillScale
+        let scaledH = displayH * fillScale
+        transform = transform.concatenating(CGAffineTransform(
+            translationX: (CGFloat(targetW) - scaledW) / 2,
+            y: (CGFloat(targetH) - scaledH) / 2
+        ))
 
         let composition = AVMutableComposition()
         guard let compVideo = composition.addMutableTrack(
@@ -489,46 +518,106 @@ actor VideoOptimizer {
 
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = CGSize(width: targetW, height: targetH)
-        videoComposition.frameDuration = CMTime(
-            value: 1,
-            timescale: CMTimeScale(clampedFPS)
-        )
-
+        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(clampedFPS))
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideo)
-
-        var transform = preferred.concatenating(CGAffineTransform(
-            translationX: -displayRect.origin.x,
-            y: -displayRect.origin.y
-        ))
-        let fitScale = min(CGFloat(targetW) / displayW, CGFloat(targetH) / displayH)
-        transform = transform.concatenating(CGAffineTransform(scaleX: fitScale, y: fitScale))
-        let scaledW = displayW * fitScale
-        let scaledH = displayH * fitScale
-        transform = transform.concatenating(CGAffineTransform(
-            translationX: (CGFloat(targetW) - scaledW) / 2,
-            y: (CGFloat(targetH) - scaledH) / 2
-        ))
         layerInstruction.setTransform(transform, at: .zero)
         instruction.layerInstructions = [layerInstruction]
         videoComposition.instructions = [instruction]
 
-        let preset = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHEVC1920x1080) != nil
-            ? AVAssetExportPresetHEVC1920x1080
-            : AVAssetExportPreset1920x1080
-        guard let exporter = AVAssetExportSession(asset: composition, presetName: preset) else {
+        let reader = try AVAssetReader(asset: composition)
+        let readerOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: [compVideo],
+            videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            ]
+        )
+        readerOutput.videoComposition = videoComposition
+        readerOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(readerOutput) else {
             throw NSError(domain: "DriftVideoOptimizer", code: 4, userInfo: [
-                NSLocalizedDescriptionKey: "Video export session unavailable."
+                NSLocalizedDescriptionKey: "Could not add video reader output."
             ])
         }
+        reader.add(readerOutput)
+
         try? FileManager.default.removeItem(at: destination)
-        exporter.outputURL = destination
-        exporter.outputFileType = .mp4
-        exporter.videoComposition = videoComposition
-        exporter.shouldOptimizeForNetworkUse = true
-        exporter.timeRange = CMTimeRange(start: .zero, duration: duration)
-        try await exporter.export(to: destination, as: .mp4)
+        let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+        // High-quality HEVC bitrate (~0.15 bits per pixel per second; ~28 Mbps
+        // at 1206x2622@60) instead of Apple's low-bitrate export preset.
+        let pixelRate = Double(targetW) * Double(targetH) * Double(clampedFPS)
+        let bitrate = max(8_000_000, min(45_000_000, Int(pixelRate * 0.15)))
+        let compression: [String: Any] = [
+            AVVideoAverageBitRateKey: bitrate,
+            AVVideoExpectedSourceFrameRateKey: clampedFPS,
+            AVVideoMaxKeyFrameIntervalKey: clampedFPS * 2,
+            AVVideoAllowFrameReorderingKey: true,
+        ]
+        let outputSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: targetW,
+            AVVideoHeightKey: targetH,
+            AVVideoCompressionPropertiesKey: compression,
+        ]
+        let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
+        writerInput.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: writerInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: targetW,
+                kCVPixelBufferHeightKey as String: targetH,
+            ]
+        )
+        guard writer.canAdd(writerInput) else {
+            throw NSError(domain: "DriftVideoOptimizer", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "Could not add video writer input."
+            ])
+        }
+        writer.add(writerInput)
+        writer.shouldOptimizeForNetworkUse = true
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "DriftVideoOptimizer", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Could not start video writer."
+            ])
+        }
+        guard reader.startReading() else {
+            throw reader.error ?? NSError(domain: "DriftVideoOptimizer", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "Could not start video reader."
+            ])
+        }
+        writer.startSession(atSourceTime: .zero)
+        while reader.status == .reading {
+            if !writerInput.isReadyForMoreMediaData {
+                usleep(2000)
+                continue
+            }
+            guard let sample = readerOutput.copyNextSampleBuffer() else { break }
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if !adaptor.append(pixelBuffer, withPresentationTime: pts) {
+                throw writer.error ?? NSError(domain: "DriftVideoOptimizer", code: 8, userInfo: [
+                    NSLocalizedDescriptionKey: "Could not append encoded frame."
+                ])
+            }
+        }
+        if reader.status == .failed {
+            throw reader.error ?? NSError(domain: "DriftVideoOptimizer", code: 9, userInfo: [
+                NSLocalizedDescriptionKey: "Video reader failed."
+            ])
+        }
+        writerInput.markAsFinished()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writer.finishWriting { continuation.resume() }
+        }
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "DriftVideoOptimizer", code: 10, userInfo: [
+                NSLocalizedDescriptionKey: "Video writer did not complete."
+            ])
+        }
         return destination
     }
 }
