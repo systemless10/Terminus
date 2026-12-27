@@ -8682,7 +8682,7 @@ cleanup:
 
 enum {
     RCDuoOverlaySpillBytes = 80,
-    RCDuoOverlayTableMax = 0x500,
+    RCDuoOverlayTableMax = 0x600,
     RCDuoOverlayPhasePauseSeconds = 12,
 };
 
@@ -9070,6 +9070,22 @@ static BOOL RCDuoRunOverlayInner(
     RC_DUO_APPEND_NS(offsetSelSetInsetBehavior, @"setContentInsetAdjustmentBehavior:");
     RC_DUO_APPEND_NS(offsetSelLoadHTML, @"loadHTMLString:baseURL:");
     RC_DUO_APPEND_NS(offsetSelAddSubview, @"addSubview:");
+    RC_DUO_APPEND_NS(offsetPauseSel, @"pause");
+    RC_DUO_APPEND_NS(offsetDefaultCenterSel, @"defaultCenter");
+    RC_DUO_APPEND_NS(offsetAddObserverSel,
+        @"addObserver:selector:name:object:");
+    RC_DUO_APPEND_NS(offsetNotifWindowResignKey,
+        @"UIWindowDidResignKeyNotification");
+    RC_DUO_APPEND_NS(offsetNotifWindowBecomeKey,
+        @"UIWindowDidBecomeKeyNotification");
+    RC_DUO_APPEND_NS(offsetNotifWindowHidden,
+        @"UIWindowDidBecomeHiddenNotification");
+    RC_DUO_APPEND_NS(offsetNotifWindowVisible,
+        @"UIWindowDidBecomeVisibleNotification");
+    RC_DUO_APPEND_NS(offsetNotifCoverSheetWillPresent,
+        @"SBCoverSheetWillPresentNotification");
+    RC_DUO_APPEND_NS(offsetNotifCoverSheetDidDismiss,
+        @"SBCoverSheetDidDismissNotification");
     size_t offsetWidgetURL = length;
     if (hasWidget) {
         NSData *dw_ = [widgetURL dataUsingEncoding:NSUTF8StringEncoding];
@@ -9084,7 +9100,7 @@ static BOOL RCDuoRunOverlayInner(
     uint64_t result = 0;
     uint64_t arguments[8] = {0};
     if (progress) progress(1);
-    arguments[0] = 0x600;
+    arguments[0] = 0x800;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, mallocFn, arguments, 1,
             NULL, 0, &result, logger, error, @"malloc")) return NO;
@@ -9092,7 +9108,7 @@ static BOOL RCDuoRunOverlayInner(
     if (!buffer) return NO;
     arguments[0] = buffer;
     arguments[1] = 0;
-    arguments[2] = 0x600;
+    arguments[2] = 0x800;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, memsetFn, arguments, 3,
             NULL, 0, NULL, logger, error, @"memset")) return NO;
@@ -9233,7 +9249,7 @@ static BOOL RCDuoRunOverlayInner(
             NULL, logger, error) ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, player,
-            "setAudiovisualBackgroundPlaybackPolicy:", 1, 3, 0, 0, 0, NULL,
+            "setAudiovisualBackgroundPlaybackPolicy:", 1, 2, 0, 0, 0, NULL,
             logger, error) ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, looperClass,
@@ -9407,30 +9423,79 @@ static BOOL RCDuoRunOverlayInner(
     }
     if (!lastLayer) return NO;
 
-    uint64_t playSel = 0, timerSel = 0;
-    arguments[0] = buffer + offsetPlaySel;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &playSel, logger, error,
-            @"sel_registerName(play)") || !playSel) return NO;
-    arguments[0] = buffer + offsetTimerSel;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &timerSel, logger, error,
-            @"sel_registerName(timer)") || !timerSel) return NO;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, player,
-            "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
-    arguments[0] = 2;
-    arguments[1] = 0;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, difftimeFn, arguments, 2,
-            NULL, 0, NULL, logger, error, @"timer-interval")) return NO;
-    uint64_t timerArgs[6] = { timerClass, timerSel, player, playSel, 0, 1 };
-    uint64_t keepAliveTimer = 0;
-    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-        exceptionPort, pending, pendingActive, objcMsgSend, timerArgs, 6,
-        NULL, 0, &keepAliveTimer, logger, error, @"play-timer");
+    /* Pause when the Home Screen is covered (app launch, Lock Screen, Cover
+     * Sheet) and resume when it is key/visible again.  Using selector-based
+     * NSNotificationCenter observers requires no timer polling and no injected
+     * code; AVPlayer's play/pause methods ignore the extra notification arg. */
+    uint64_t playSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetPlaySel, logger, error,
+        @"sel_registerName(play)");
+    uint64_t pauseSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetPauseSel, logger, error,
+        @"sel_registerName(pause)");
+    uint64_t defaultCenterSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetDefaultCenterSel, logger,
+        error, @"sel_registerName(defaultCenter)");
+    uint64_t addObserverSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetAddObserverSel, logger,
+        error, @"sel_registerName(addObserver:selector:name:object:)");
+    uint64_t notificationCenterClass = RCDuoClass(signer, "NSNotificationCenter");
+    if (!playSel || !pauseSel || !defaultCenterSel || !addObserverSel ||
+        !notificationCenterClass) {
+        if (error) *error = RCError(185,
+            @"NotificationCenter selectors/classes were unavailable");
+        return NO;
+    }
+    uint64_t notificationCenter = 0;
+    if (!RCDuoRemoteMessageSelector(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            objcMsgSend, notificationCenterClass, defaultCenterSel, 0, 0, 0,
+            0, 0, &notificationCenter, logger, error,
+            @"objc:defaultCenter") || !notificationCenter) {
+        if (error) *error = RCError(186,
+            @"Could not get SpringBoard notification center");
+        return NO;
+    }
+    typedef struct {
+        size_t offset;
+        uint64_t selector;
+        uint64_t object;
+    } RCDuoPlayerObserverSpec;
+    RCDuoPlayerObserverSpec observerSpecs[] = {
+        { offsetNotifWindowResignKey, pauseSel, foundWin },
+        { offsetNotifWindowBecomeKey, playSel, foundWin },
+        { offsetNotifWindowHidden, pauseSel, foundWin },
+        { offsetNotifWindowVisible, playSel, foundWin },
+        { offsetNotifCoverSheetWillPresent, pauseSel, 0 },
+        { offsetNotifCoverSheetDidDismiss, playSel, 0 },
+    };
+    NSUInteger observerCount = sizeof(observerSpecs) / sizeof(observerSpecs[0]);
+    for (NSUInteger oi = 0; oi < observerCount; ++oi) {
+        uint64_t nameString = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+                "stringWithUTF8String:", 1,
+                buffer + observerSpecs[oi].offset, 0, 0, 0, &nameString,
+                logger, error) || !nameString) return NO;
+        /* Keep the notification name alive for the lifetime of SpringBoard. */
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, nameString,
+                "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
+        if (!RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, notificationCenter, addObserverSel, 4, player,
+                observerSpecs[oi].selector, nameString,
+                observerSpecs[oi].object, 0, NULL, logger, error,
+                @"objc:addObserver:selector:name:object:")) return NO;
+    }
+    if (!RCDuoRemoteMessageSelector(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            objcMsgSend, player, playSel, 0, 0, 0, 0, 0, NULL, logger, error,
+            @"objc:play")) return NO;
 
     uint64_t widgetView = 0;
     if (hasWidget) {
@@ -9620,11 +9685,11 @@ static BOOL RCDuoRunOverlayInner(
     }
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS home=0x%016llx mode=home-only homeIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx widget=0x%016llx path=%@ restore=outer-run-loop",
+        @"RC DUO CALL drift_video=PASS home=0x%016llx mode=home-only homeIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx observers=%lu widget=0x%016llx path=%@ restore=outer-run-loop",
         foundWin,
         (long long)(homeIndex == UINT64_MAX ? -1 : (int64_t)homeIndex),
-        (unsigned long)targetCount, lastLayer, player, keepAliveTimer,
-        widgetView, remotePath);
+        (unsigned long)targetCount, lastLayer, player,
+        (unsigned long)observerCount, widgetView, remotePath);
     return YES;
 }
 
@@ -9869,6 +9934,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
         @"RC DUO TARGET pid=%d proc=0x%016llx task=0x%016llx thread=0x%016llx tro=0x%016llx ctid=0x%x list=head-oldest",
         springBoardPID, targetProc, targetTask, targetThread, targetTro,
         targetCtid);
+    if (runOverlay && progress) progress(4);
 
     exceptionPort = RCCreateExceptionPort(&operationError);
     if (!MACH_PORT_VALID(exceptionPort)) goto cleanup;
@@ -10018,6 +10084,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     RCLog(logger,
         @"RC DUO INJECT fields_ready=1 info=0x%016llx code=0x%016llx",
         armedMachInfo, armedCode);
+    if (runOverlay && progress) progress(5);
 
     if (!RCReadSessionEnd(&operationError,
                           @"remote-call discovery")) goto cleanup;
@@ -10087,6 +10154,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
             firstException.state.flags]);
         goto cleanup;
     }
+    if (runOverlay && progress) progress(6);
 
     RCDuoThreadState callState = firstException.state;
     uint64_t signedPC = 0, signedLR = 0;
@@ -10144,6 +10212,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     BOOL overlayPassed = !runOverlay;
     RCDuoThreadState phaseOriginalState = firstException.state;
     if (runOverlay && validReturnTrap && observedPID == springBoardPID) {
+        if (progress) progress(7);
         overlayPassed = RCDuoRunOverlay(
             &pacSigner, targetThread, targetOriginalOptions, exceptionPort,
             &returnException, &pendingActive, progress, logger,

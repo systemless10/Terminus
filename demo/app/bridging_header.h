@@ -11,6 +11,10 @@ typedef NS_ENUM(NSInteger, DemoPhase) {
     DemoPhaseFailed = 6,
     DemoPhaseRemoteCall2 = 7,  // remotecall'ing... (2/3)
     DemoPhaseRemoteCall3 = 8,  // remotecall'ing... (3/3)
+    DemoPhaseFindBridge = 9,   // preparing kernel bridge
+    DemoPhaseFindAttach = 10,  // attaching to SpringBoard trap
+    DemoPhaseFindVerify = 11,  // verifying SpringBoard access
+    DemoPhaseFindSession = 12, // opening fast transfer session
 };
 
 /// Runs KASLR + the kernel exploit (via the KRW engine) and then the RemoteCall

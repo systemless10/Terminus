@@ -10,7 +10,6 @@ struct ContentView: View {
     @StateObject private var library = WallpaperLibraryStore.shared
     @StateObject private var catalogue = FrameCatalogueService.shared
     @StateObject private var downloader = FrameDownloadManager.shared
-    @StateObject private var widgets = WidgetStore.shared
 
     @State private var selectedTab = 0
     @State private var activePreview: PreviewTarget?
@@ -44,16 +43,6 @@ struct ContentView: View {
                 Label("Catalogue", systemImage: "square.grid.2x2")
             }
             .tag(1)
-
-            WidgetsTabView(
-                store: widgets,
-                library: library,
-                onShowLogs: { showingLogSheet = true }
-            )
-            .tabItem {
-                Label("Widgets", systemImage: "square.on.square.dashed")
-            }
-            .tag(2)
         }
         .tint(.white)
         .fullScreenCover(item: $activePreview) { target in
@@ -718,6 +707,34 @@ private struct CreatorPickerSheet: View {
     }
 }
 
+// MARK: - Apply Haptics
+
+private enum ApplyHaptics {
+    static func start() {
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.prepare()
+        generator.impactOccurred()
+    }
+
+    static func step() {
+        let generator = UIImpactFeedbackGenerator(style: .soft)
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.8)
+    }
+
+    static func success() {
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        generator.notificationOccurred(.success)
+    }
+
+    static func error() {
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        generator.notificationOccurred(.error)
+    }
+}
+
 // MARK: - Full-Screen Preview & Apply Sheet
 
 private struct WallpaperPreviewSheet: View {
@@ -731,10 +748,16 @@ private struct WallpaperPreviewSheet: View {
         case failed = 6
         case remote2 = 7
         case remote3 = 8
+        case findBridge = 9
+        case findAttach = 10
+        case findVerify = 11
+        case findSession = 12
 
         var isRunning: Bool {
             switch self {
-            case .kaslr, .exploit, .find, .remote, .remote2, .remote3: return true
+            case .kaslr, .exploit, .find, .findBridge, .findAttach,
+                 .findVerify, .findSession, .remote, .remote2, .remote3:
+                return true
             case .idle, .done, .failed: return false
             }
         }
@@ -743,8 +766,12 @@ private struct WallpaperPreviewSheet: View {
             switch self {
             case .idle: return ""
             case .kaslr: return "Defeating kASLR…"
-            case .exploit: return "Running exploit…"
-            case .find: return "Finding SpringBoard…"
+            case .exploit: return "Running kernel exploit…"
+            case .find: return "Locating SpringBoard…"
+            case .findBridge: return "Preparing kernel bridge…"
+            case .findAttach: return "Attaching to SpringBoard…"
+            case .findVerify: return "Verifying SpringBoard access…"
+            case .findSession: return "Opening fast transfer session…"
             case .remote: return "Transferring video (1/3)…"
             case .remote2: return "Saving in SpringBoard (2/3)…"
             case .remote3: return "Installing wallpaper (3/3)…"
@@ -757,17 +784,16 @@ private struct WallpaperPreviewSheet: View {
     let target: PreviewTarget
     @ObservedObject var library: WallpaperLibraryStore
     @ObservedObject var downloader: FrameDownloadManager
-    @ObservedObject private var widgetStore = WidgetStore.shared
     let onShowLogs: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showClockOverlay = false
-    @State private var includeWidgets = true
     @State private var applyPhase: ApplyPhase = .idle
     @State private var savedLocal: LocalWallpaper?
     @State private var errorMessage: String?
+    @State private var applyStartedAt: Date?
 
     private var effectiveLocal: LocalWallpaper? {
         if let savedLocal { return savedLocal }
@@ -796,12 +822,6 @@ private struct WallpaperPreviewSheet: View {
                     isPlaying: shouldPlayPreview
                 )
                 .ignoresSafeArea()
-            }
-
-            if includeWidgets && !applyPhase.isRunning && !widgetStore.enabledWidgets.isEmpty {
-                WidgetPreviewWebView(html: widgetStore.combinedHTML(for: widgetStore.enabledWidgets))
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
             }
 
             VStack(spacing: 0) {
@@ -860,7 +880,6 @@ private struct WallpaperPreviewSheet: View {
             Text(errorMessage ?? "")
         }
         .onAppear {
-            includeWidgets = !widgetStore.enabledWidgets.isEmpty
             if CommandLine.arguments.contains("--auto-run"), let local = effectiveLocal {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     applyLocalWallpaper(local)
@@ -920,38 +939,22 @@ private struct WallpaperPreviewSheet: View {
                 }
             }
 
-            if applyPhase == .idle && !widgetStore.enabledWidgets.isEmpty {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        includeWidgets.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: includeWidgets ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(includeWidgets ? .white : .white.opacity(0.7))
-                        Text("Include \(widgetStore.enabledWidgets.count) widget\(widgetStore.enabledWidgets.count == 1 ? "" : "s")")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
-                        Spacer()
-                        Text(widgetStore.enabledWidgets.map(\.name).joined(separator: ", "))
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-
             if applyPhase.isRunning {
                 HStack(spacing: 12) {
                     ProgressView()
                         .tint(.white)
-                    Text(applyPhase.statusText)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(applyPhase.statusText)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                        if let start = applyStartedAt {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                Text("Working… \(max(0, Int(context.date.timeIntervalSince(start))))s")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                        }
+                    }
                     Spacer()
                 }
                 .padding(.horizontal, 16)
@@ -1101,17 +1104,26 @@ private struct WallpaperPreviewSheet: View {
     private func applyLocalWallpaper(_ wallpaper: LocalWallpaper) {
         guard !applyPhase.isRunning else { return }
 
+        // Release cached thumbnails and catalogue memory before the KASLR memory squeeze.
+        FrameCatalogueService.shared.clearMemoryCaches()
+
+        applyStartedAt = Date()
+        ApplyHaptics.start()
         applyPhase = .kaslr
         UIApplication.shared.isIdleTimerDisabled = true
-        let useWidgets = includeWidgets && !widgetStore.enabledWidgets.isEmpty
 
-        BackdropApplier.apply(wallpaper: wallpaper, includeWidgets: useWidgets) { newPhase in
+        RemoteCallRunVideo(wallpaper.url.path) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = ApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
-                applyPhase = mapped
+                if mapped != applyPhase {
+                    if mapped.isRunning { ApplyHaptics.step() }
+                    applyPhase = mapped
+                }
                 if mapped == .failed {
+                    ApplyHaptics.error()
                     UIApplication.shared.isIdleTimerDisabled = false
                 } else if mapped == .done {
+                    ApplyHaptics.success()
                     library.activeWallpaperID = wallpaper.id
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                         UIApplication.shared.perform(NSSelectorFromString("suspend"))

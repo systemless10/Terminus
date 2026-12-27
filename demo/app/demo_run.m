@@ -44,6 +44,10 @@ static void ReportRemoteCallStage(void (^report)(DemoPhase), NSInteger stage)
         case 1: report(DemoPhaseRemoteCall); break;
         case 2: report(DemoPhaseRemoteCall2); break;
         case 3: report(DemoPhaseRemoteCall3); break;
+        case 4: report(DemoPhaseFindBridge); break;
+        case 5: report(DemoPhaseFindAttach); break;
+        case 6: report(DemoPhaseFindVerify); break;
+        case 7: report(DemoPhaseFindSession); break;
         default: break;
     }
 }
