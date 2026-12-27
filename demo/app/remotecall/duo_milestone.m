@@ -419,6 +419,21 @@ BOOL krw_duo_remotecall_milestone_is_supported(void) {
     return KRWDuoRemoteCallOffsetsForCurrentTarget() != NULL;
 }
 
+static double gRCDuoTimingStartMs;
+
+static double RCDuoMonotonicMS(void) {
+    static mach_timebase_info_data_t tb;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mach_timebase_info(&tb); });
+    return (double)mach_absolute_time() * (double)tb.numer /
+        (double)tb.denom / 1000000.0;
+}
+
+static void RCDuoLogTiming(krw_log_block_t logger, NSString *label) {
+    double elapsed = RCDuoMonotonicMS() - gRCDuoTimingStartMs;
+    RCLog(logger, @"RC DUO TIMING stage=%@ elapsed_ms=%.0f", label, elapsed);
+}
+
 static void RCLog(krw_log_block_t logger, NSString *format, ...) {
     va_list args;
     va_start(args, format);
@@ -9106,6 +9121,7 @@ static BOOL RCDuoRunOverlayInner(
     uint64_t result = 0;
     uint64_t arguments[8] = {0};
     if (progress) progress(1);
+    RCDuoLogTiming(logger, @"video-transfer-start");
     arguments[0] = 0x800;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, mallocFn, arguments, 1,
@@ -9193,37 +9209,25 @@ static BOOL RCDuoRunOverlayInner(
         return NO;
     }
     if (progress) progress(2);
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
-            runLoopMode, logger, error, @"drift-download-checkin")) return NO;
+    RCDuoLogTiming(logger, @"video-saved");
     if (progress) progress(3);
 
-    /* Recreate the strings consumed after the run-loop pause. The pause's
-     * autorelease pool can free earlier remote NSStrings. */
-    uint64_t pathString3 = 0, gravityString3 = 0, frameKey3 = 0, boundsKey3 = 0;
-#define RC_DUO_STRING3(storage, offset) \
-    do { if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions, \
-            exceptionPort, pending, pendingActive, objcMsgSend, stringClass, \
-            "stringWithUTF8String:", 1, buffer + offset, 0, 0, 0, \
-            &(storage), logger, error)) return NO; } while (0)
-    RC_DUO_STRING3(pathString3, offsetPath);
-    RC_DUO_STRING3(gravityString3, offsetGravity);
-    RC_DUO_STRING3(frameKey3, offsetFrameKey);
-    RC_DUO_STRING3(boundsKey3, offsetBoundsKey);
-#undef RC_DUO_STRING3
-    uint64_t retainedStrings3[] = {
-        pathString3, gravityString3, frameKey3, boundsKey3
+    /* Retain the strings consumed after the check-in, then run one check-in
+     * pause; this replaces the old duplicate pause + string recreation. */
+    uint64_t retainedStrings[] = {
+        pathString, gravityString, frameKey, boundsKey
     };
-    for (size_t i = 0; i < sizeof(retainedStrings3) / sizeof(retainedStrings3[0]); ++i) {
-        if (retainedStrings3[i] &&
+    for (size_t i = 0; i < sizeof(retainedStrings) / sizeof(retainedStrings[0]); ++i) {
+        if (retainedStrings[i] &&
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend,
-                retainedStrings3[i], "retain", 0, 0, 0, 0, 0, NULL, logger,
+                retainedStrings[i], "retain", 0, 0, 0, 0, 0, NULL, logger,
                 error)) return NO;
     }
     if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
-            runLoopMode, logger, error, @"strings-checkin")) return NO;
+            runLoopMode, logger, error, @"overlay-checkin")) return NO;
+    RCDuoLogTiming(logger, @"overlay-ready");
     if (!avHandle) {
         if (error) *error = RCError(172,
             @"SpringBoard could not load AVFoundation");
@@ -9233,7 +9237,7 @@ static BOOL RCDuoRunOverlayInner(
     uint64_t fileURL = 0, item = 0, player = 0, looper = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
-            "fileURLWithPath:", 1, pathString3, 0, 0, 0, &fileURL, logger,
+            "fileURLWithPath:", 1, pathString, 0, 0, 0, &fileURL, logger,
             error) || !fileURL ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
@@ -9397,7 +9401,7 @@ static BOOL RCDuoRunOverlayInner(
     uint64_t homeBoundsValue = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
-            targetViews[0], "valueForKey:", 1, boundsKey3, 0, 0, 0,
+            targetViews[0], "valueForKey:", 1, boundsKey, 0, 0, 0,
             &homeBoundsValue, logger, error) || !homeBoundsValue) return NO;
 
     /* Pause/resume selectors plus notification center for observers and old
@@ -9544,11 +9548,11 @@ static BOOL RCDuoRunOverlayInner(
                 "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
+                "setVideoGravity:", 1, gravityString, 0, 0, 0, NULL, logger,
                 error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "setValue:forKey:", 2, homeBoundsValue, frameKey3, 0, 0, NULL,
+                "setValue:forKey:", 2, homeBoundsValue, frameKey, 0, 0, NULL,
                 logger, error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend,
@@ -9605,7 +9609,7 @@ static BOOL RCDuoRunOverlayInner(
         uint64_t widgetBoundsValue = 0;
         if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, foundView,
-                "valueForKey:", 1, boundsKey3, 0, 0, 0, &widgetBoundsValue,
+                "valueForKey:", 1, boundsKey, 0, 0, 0, &widgetBoundsValue,
                 logger, error) || !widgetBoundsValue) return NO;
         /* Load WebKit inside SpringBoard, and locally so its classes/selectors
          * resolve to the same shared-cache entries. */
@@ -9762,7 +9766,7 @@ static BOOL RCDuoRunOverlayInner(
                 @"objc:setContentInsetAdjustmentBehavior:") ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "setValue:forKey:", 2, widgetBoundsValue, frameKey3, 0, 0, NULL,
+                "setValue:forKey:", 2, widgetBoundsValue, frameKey, 0, 0, NULL,
                 logger, error) ||
             !RCDuoRemoteMessageSelector(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
@@ -9782,6 +9786,7 @@ static BOOL RCDuoRunOverlayInner(
             "retain", 0, 0, 0, 0, 0, NULL, logger, error);
     }
 
+    RCDuoLogTiming(logger, @"wallpaper-installed");
     RCLog(logger,
         @"RC DUO CALL drift_video=PASS home=0x%016llx mode=home-only homeIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx observers=%lu widget=0x%016llx path=%@ restore=outer-run-loop",
         foundWin,
@@ -9801,8 +9806,10 @@ static BOOL RCDuoRunOverlay(
         if (error) *error = sessionError;
         return NO;
     }
+    RCDuoLogTiming(logger, @"overlay-session-ready");
     BOOL ok = RCDuoRunOverlayInner(signer, targetThread, targetOriginalOptions,
         exceptionPort, pending, pendingActive, progress, logger, error);
+    RCDuoLogTiming(logger, @"overlay-finished");
     NSError *endError = nil;
     if (!RCReadSessionEnd(&endError, @"overlay-observed-writes")) {
         RCLog(logger, @"RC DUO OVERLAY read-session end failed: %@",
@@ -9885,12 +9892,14 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     RCDuoExceptionMessage returnException = {0};
     BOOL success = NO;
 
+    gRCDuoTimingStartMs = RCDuoMonotonicMS();
     RCLog(logger, @"RC DUO BEGIN slide=0x%016llx", info.kernelSlide);
     if (runOverlay && progress) progress(0);
     pid_t springBoardPID = RCTargetPIDFromArguments();
     if (!RCReadSessionBegin(&operationError,
                             @"remote-call discovery")) goto cleanup;
     readSessionOpen = YES;
+    RCDuoLogTiming(logger, @"discovery-session-ready");
     if (!RCResolveProcByPID(getpid(), info.kernelSlide, &selfProc,
                             &operationError)) goto cleanup;
     if (springBoardPID > 1) {
@@ -10033,6 +10042,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
         springBoardPID, targetProc, targetTask, targetThread, targetTro,
         targetCtid);
     if (runOverlay && progress) progress(4);
+    RCDuoLogTiming(logger, @"target-located");
 
     exceptionPort = RCCreateExceptionPort(&operationError);
     if (!MACH_PORT_VALID(exceptionPort)) goto cleanup;
@@ -10183,6 +10193,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
         @"RC DUO INJECT fields_ready=1 info=0x%016llx code=0x%016llx",
         armedMachInfo, armedCode);
     if (runOverlay && progress) progress(5);
+    RCDuoLogTiming(logger, @"guards-armed");
 
     if (!RCReadSessionEnd(&operationError,
                           @"remote-call discovery")) goto cleanup;
@@ -10253,6 +10264,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
         goto cleanup;
     }
     if (runOverlay && progress) progress(6);
+    RCDuoLogTiming(logger, @"springboard-trapped");
 
     RCDuoThreadState callState = firstException.state;
     uint64_t signedPC = 0, signedLR = 0;
@@ -10310,6 +10322,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     BOOL overlayPassed = !runOverlay;
     RCDuoThreadState phaseOriginalState = firstException.state;
     if (runOverlay && validReturnTrap && observedPID == springBoardPID) {
+        RCDuoLogTiming(logger, @"preflight-verified");
         if (progress) progress(7);
         overlayPassed = RCDuoRunOverlay(
             &pacSigner, targetThread, targetOriginalOptions, exceptionPort,
