@@ -361,52 +361,92 @@ struct LoopingVideoView: UIViewRepresentable {
 }
 
 
-// MARK: - Video Optimizer (HEVC 60 fps, display-friendly, no audio)
+// MARK: - Video Optimizer (HEVC, audio removed, display-friendly)
+
+struct VideoSourceInfo: Sendable {
+    let frameRate: Double
+    let width: CGFloat
+    let height: CGFloat
+
+    var maxDimension: CGFloat { max(width, height) }
+
+    /// Frame rates the user can choose for this source.
+    var availableFrameRates: [Int] {
+        if frameRate >= 90 { return [30, 60, 120] }
+        if frameRate >= 45 { return [30, 60] }
+        return []
+    }
+
+    var defaultFrameRate: Int {
+        if frameRate >= 45 { return 60 }
+        return max(1, Int(frameRate.rounded()))
+    }
+}
 
 actor VideoOptimizer {
     static let shared = VideoOptimizer()
 
     private var inFlight: [String: Task<URL, Error>] = [:]
 
-    func optimizedURLIfNeeded(for source: URL) async throws -> URL {
+    nonisolated static func sourceInfo(for source: URL) async -> VideoSourceInfo? {
+        let asset = AVURLAsset(url: source)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
+            return nil
+        }
+        let natural = (try? await track.load(.naturalSize)) ?? .zero
+        let transform = (try? await track.load(.preferredTransform)) ?? .identity
+        let rawFPS = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+        let display = CGRect(origin: .zero, size: natural).applying(transform)
+        let width = abs(display.width), height = abs(display.height)
+        guard width > 0, height > 0 else { return nil }
+        return VideoSourceInfo(
+            frameRate: rawFPS > 0 ? rawFPS : 30,
+            width: width,
+            height: height
+        )
+    }
+
+    nonisolated static func needsTranscode(_ info: VideoSourceInfo, targetFPS: Int) -> Bool {
+        if info.maxDimension > 1920.5 { return true }
+        if info.frameRate > Double(targetFPS) + 0.5 { return true }
+        return false
+    }
+
+    /// Returns an optimized sidecar URL when needed. `fps` nil uses the default
+    /// (60 for 60/120 fps sources, otherwise the source frame rate).
+    func optimizedURLIfNeeded(for source: URL, fps: Int? = nil,
+                             forceReencode: Bool = false) async throws -> URL {
         if source.pathExtension.lowercased() == "mp4" &&
             source.deletingPathExtension().lastPathComponent.hasSuffix(".opt") {
             return source
         }
         let destination = source.deletingPathExtension().appendingPathExtension("opt.mp4")
-        if FileManager.default.fileExists(atPath: destination.path) {
+        if forceReencode {
+            try? FileManager.default.removeItem(at: destination)
+        } else if FileManager.default.fileExists(atPath: destination.path) {
             return destination
         }
-        guard await Self.needsOptimization(source) else { return source }
-        if let existing = inFlight[source.path] {
+        guard let info = await Self.sourceInfo(for: source) else { return source }
+        let targetFPS = fps ?? info.defaultFrameRate
+        guard Self.needsTranscode(info, targetFPS: targetFPS) else {
+            try? FileManager.default.removeItem(at: destination)
+            return source
+        }
+        let key = source.path + "#" + String(targetFPS)
+        if let existing = inFlight[key] {
             return try await existing.value
         }
         let task = Task<URL, Error> {
-            try await Self.exportOptimized(source: source, destination: destination)
+            try await Self.exportOptimized(source: source, destination: destination,
+                                           targetFPS: targetFPS)
         }
-        inFlight[source.path] = task
-        defer { inFlight[source.path] = nil }
+        inFlight[key] = task
+        defer { inFlight[key] = nil }
         return try await task.value
     }
 
-    nonisolated static func needsOptimization(_ source: URL) async -> Bool {
-        let destination = source.deletingPathExtension().appendingPathExtension("opt.mp4")
-        if FileManager.default.fileExists(atPath: destination.path) { return false }
-        let asset = AVURLAsset(url: source)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
-            return false
-        }
-        let natural = (try? await track.load(.naturalSize)) ?? .zero
-        let transform = (try? await track.load(.preferredTransform)) ?? .identity
-        let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
-        let display = CGRect(origin: .zero, size: natural).applying(transform)
-        let width = abs(display.width), height = abs(display.height)
-        if max(width, height) > 1920.5 { return true }
-        if fps > 60.5 { return true }
-        return false
-    }
-
-    nonisolated private static func exportOptimized(source: URL, destination: URL) async throws -> URL {
+    nonisolated private static func exportOptimized(source: URL, destination: URL,
+                                                    targetFPS: Int) async throws -> URL {
         let asset = AVURLAsset(url: source)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard let videoTrack = tracks.first else {
@@ -422,7 +462,6 @@ actor VideoOptimizer {
         }
         let natural = try await videoTrack.load(.naturalSize)
         let preferred = try await videoTrack.load(.preferredTransform)
-        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
         let displayRect = CGRect(origin: .zero, size: natural).applying(preferred)
         let displayW = max(1, abs(displayRect.width))
         let displayH = max(1, abs(displayRect.height))
@@ -430,7 +469,7 @@ actor VideoOptimizer {
         let downscale: CGFloat = maxSide > 1920 ? 1920 / maxSide : 1
         let targetW = max(2, Int((displayW * downscale).rounded() / 2) * 2)
         let targetH = max(2, Int((displayH * downscale).rounded() / 2) * 2)
-        let targetFPS = max(1, min(60, nominalFPS > 0 ? nominalFPS : 60))
+        let clampedFPS = max(1, min(120, targetFPS))
 
         let composition = AVMutableComposition()
         guard let compVideo = composition.addMutableTrack(
@@ -452,7 +491,7 @@ actor VideoOptimizer {
         videoComposition.renderSize = CGSize(width: targetW, height: targetH)
         videoComposition.frameDuration = CMTime(
             value: 1,
-            timescale: CMTimeScale(Int32(targetFPS.rounded()))
+            timescale: CMTimeScale(clampedFPS)
         )
 
         let instruction = AVMutableVideoCompositionInstruction()

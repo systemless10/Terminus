@@ -795,6 +795,9 @@ private struct WallpaperPreviewSheet: View {
     @State private var errorMessage: String?
     @State private var applyStartedAt: Date?
     @State private var isOptimizing = false
+    @State private var availableFrameRates: [Int] = []
+    @State private var selectedFrameRate = 0
+    @State private var sourceFrameRate: Double = 0
 
     private var effectiveLocal: LocalWallpaper? {
         if let savedLocal { return savedLocal }
@@ -829,7 +832,7 @@ private struct WallpaperPreviewSheet: View {
                         Text("Optimizing video for iPhone…")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.white.opacity(0.9))
-                        Text("HEVC · 60 fps · audio removed")
+                        Text("HEVC · \(selectedFrameRate > 0 ? "\(selectedFrameRate) fps" : "optimized") · audio removed")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.6))
                     }
@@ -958,6 +961,35 @@ private struct WallpaperPreviewSheet: View {
                 }
             }
 
+            if applyPhase == .idle && !isOptimizing && !availableFrameRates.isEmpty &&
+                effectiveLocal != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Playback frame rate")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                        Spacer()
+                        if sourceFrameRate > 0 {
+                            Text("Source \(Int(sourceFrameRate.rounded())) fps")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                    }
+                    Picker("Playback frame rate", selection: Binding(
+                        get: { selectedFrameRate },
+                        set: { changeFrameRate($0) }
+                    )) {
+                        ForEach(availableFrameRates, id: \.self) { fps in
+                            Text("\(fps) fps").tag(fps)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+
             if applyPhase.isRunning {
                 HStack(spacing: 12) {
                     ProgressView()
@@ -1035,7 +1067,7 @@ private struct WallpaperPreviewSheet: View {
                         Text("Optimizing video for iPhone…")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white)
-                        Text("HEVC 60 fps · smaller transfer · smoother playback")
+                        Text("HEVC \(selectedFrameRate > 0 ? "\(selectedFrameRate) fps" : "optimized") · smaller transfer · smoother playback")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.65))
                     }
@@ -1125,36 +1157,87 @@ private struct WallpaperPreviewSheet: View {
             do {
                 let tmpURL = try await downloader.download(item: item)
                 isOptimizing = true
-                defer { isOptimizing = false }
-                let saved = try await library.saveFromCatalogue(item, downloadedTempURL: tmpURL)
+                let saved: LocalWallpaper
+                do {
+                    saved = try await library.saveFromCatalogue(item, downloadedTempURL: tmpURL)
+                } catch {
+                    isOptimizing = false
+                    throw error
+                }
+                isOptimizing = false
                 savedLocal = saved
                 if autoApply {
                     applyLocalWallpaper(saved)
+                } else {
+                    preparePreviewOptimization()
                 }
             } catch let urlError as URLError where urlError.code == .cancelled {
                 return
             } catch {
+                isOptimizing = false
                 errorMessage = error.localizedDescription
             }
         }
     }
 
+    private func frameRateKey(for local: LocalWallpaper) -> String {
+        "drift_fps_\(local.url.lastPathComponent)"
+    }
+
     private func preparePreviewOptimization() {
-        guard applyPhase == .idle, !isOptimizing, let local = effectiveLocal else { return }
+        guard applyPhase == .idle, let local = effectiveLocal else { return }
         Task { @MainActor in
-            guard await VideoOptimizer.needsOptimization(local.url) else { return }
-            isOptimizing = true
-            defer { isOptimizing = false }
-            do {
-                _ = try await VideoOptimizer.shared.optimizedURLIfNeeded(for: local.url)
-                library.reload()
-                if let refreshed = library.wallpapers.first(where: { $0.id == local.id }) {
-                    savedLocal = refreshed
+            guard let info = await VideoOptimizer.sourceInfo(for: local.url) else { return }
+            let options = info.availableFrameRates
+            availableFrameRates = options
+            sourceFrameRate = info.frameRate
+            let key = frameRateKey(for: local)
+            let stored = UserDefaults.standard.integer(forKey: key)
+            let target: Int
+            if stored > 0 && (options.isEmpty || options.contains(stored)) {
+                target = stored
+            } else {
+                target = info.defaultFrameRate
+                if !options.isEmpty {
+                    UserDefaults.standard.set(target, forKey: key)
                 }
-            } catch {
-                // Keep the original video if optimization fails.
-                errorMessage = "Video optimization failed; using original: \(error.localizedDescription)"
             }
+            selectedFrameRate = target
+            let needs = VideoOptimizer.needsTranscode(info, targetFPS: target)
+            let destExists = FileManager.default.fileExists(atPath: local.optimizedURL.path)
+            if needs && !destExists {
+                await runOptimization(local: local, fps: target, forceReencode: false)
+            }
+        }
+    }
+
+    private func changeFrameRate(_ fps: Int) {
+        guard fps != selectedFrameRate, !isOptimizing, applyPhase == .idle,
+              let local = effectiveLocal else { return }
+        selectedFrameRate = fps
+        UserDefaults.standard.set(fps, forKey: frameRateKey(for: local))
+        Task { @MainActor in
+            await runOptimization(local: local, fps: fps, forceReencode: true)
+        }
+    }
+
+    @MainActor
+    private func runOptimization(local: LocalWallpaper, fps: Int, forceReencode: Bool) async {
+        isOptimizing = true
+        defer { isOptimizing = false }
+        do {
+            _ = try await VideoOptimizer.shared.optimizedURLIfNeeded(
+                for: local.url,
+                fps: fps,
+                forceReencode: forceReencode
+            )
+            library.reload()
+            if let refreshed = library.wallpapers.first(where: { $0.id == local.id }) {
+                savedLocal = refreshed
+            }
+        } catch {
+            // Keep the original video if optimization fails.
+            errorMessage = "Video optimization failed; using original: \(error.localizedDescription)"
         }
     }
 
