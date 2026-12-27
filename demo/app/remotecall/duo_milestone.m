@@ -8660,7 +8660,7 @@ cleanup:
 
 enum {
     RCDuoOverlaySpillBytes = 80,
-    RCDuoOverlayTableMax = 0x300,
+    RCDuoOverlayTableMax = 0x400,
     RCDuoOverlayPhasePauseSeconds = 12,
 };
 
@@ -8991,6 +8991,9 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_APPEND_NS(offsetContentView, @"contentView");
     RC_DUO_APPEND_NS(offsetWindow, @"window");
     RC_DUO_APPEND_NS(offsetRootVC, @"rootViewController");
+    RC_DUO_APPEND_NS(offsetHomeClass, @"SBHomeScreenViewController");
+    RC_DUO_APPEND_NS(offsetLockClass, @"CSCoverSheetViewController");
+    RC_DUO_APPEND_NS(offsetHomeWindowClass, @"SBHomeScreenWindow");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9056,20 +9059,6 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_STRING(frameKey, offsetFrameKey);
     RC_DUO_STRING(boundsKey, offsetBoundsKey);
 #undef RC_DUO_STRING
-    /* These remote NSStrings are autoreleased in SpringBoard. Retain them so
-     * the run-loop check-in pause's autorelease pool cannot free them before
-     * Phase 3 uses them. */
-    uint64_t retainedStrings[] = {
-        urlString, dirString, pathString, gravityString, frameKey, boundsKey
-    };
-    for (size_t i = 0; i < sizeof(retainedStrings) / sizeof(retainedStrings[0]); ++i) {
-        if (retainedStrings[i] &&
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                retainedStrings[i], "retain", 0, 0, 0, 0, 0, NULL, logger,
-                error)) return NO;
-    }
-
     uint64_t fileManager = 0, remoteURL = 0, videoData = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
@@ -9116,6 +9105,16 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_STRING3(frameKey3, offsetFrameKey);
     RC_DUO_STRING3(boundsKey3, offsetBoundsKey);
 #undef RC_DUO_STRING3
+    uint64_t retainedStrings3[] = {
+        pathString3, gravityString3, frameKey3, boundsKey3
+    };
+    for (size_t i = 0; i < sizeof(retainedStrings3) / sizeof(retainedStrings3[0]); ++i) {
+        if (retainedStrings3[i] &&
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                retainedStrings3[i], "retain", 0, 0, 0, 0, 0, NULL, logger,
+                error)) return NO;
+    }
     if (!avHandle) {
         if (error) *error = RCError(172,
             @"SpringBoard could not load AVFoundation");
@@ -9202,80 +9201,98 @@ static BOOL RCDuoRunOverlay(
             2, NULL, 0, &iconController, logger, error,
             @"SBIconController sharedInstance") || !iconController) return NO;
 
-    uint64_t contentViewSel = 0, windowSel = 0, rootVCSel = 0;
-    arguments[0] = buffer + offsetContentView;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &contentViewSel, logger, error,
-            @"sel_registerName(contentView)") || !contentViewSel) return NO;
-    arguments[0] = buffer + offsetWindow;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &windowSel, logger, error,
-            @"sel_registerName(window)") || !windowSel) return NO;
-    arguments[0] = buffer + offsetRootVC;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &rootVCSel, logger, error,
-            @"sel_registerName(rootViewController)") || !rootVCSel) return NO;
-
-    checkArgs[0] = iconController;
-    checkArgs[2] = contentViewSel;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
-            3, NULL, 0, &responds, logger, error,
-            @"SBIconController responds contentView") || !responds) {
-        if (error) *error = RCError(176,
-            @"contentView unavailable on SBIconController");
+    uint64_t homeClass = 0, lockClass = 0, homeWindowClass = 0;
+    arguments[0] = buffer + offsetHomeClass;
+    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+        NULL, 0, &homeClass, logger, error, @"objc_getClass(SBHomeScreenViewController)");
+    arguments[0] = buffer + offsetLockClass;
+    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+        NULL, 0, &lockClass, logger, error, @"objc_getClass(CSCoverSheetViewController)");
+    arguments[0] = buffer + offsetHomeWindowClass;
+    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+        NULL, 0, &homeWindowClass, logger, error, @"objc_getClass(SBHomeScreenWindow)");
+    if (!homeClass && !homeWindowClass) {
+        if (error) *error = RCError(176, @"Home Screen classes unavailable");
         return NO;
     }
-    uint64_t contentArgs[2] = { iconController, contentViewSel };
-    uint64_t contentView = 0;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, contentArgs,
-            2, NULL, 0, &contentView, logger, error,
-            @"SBIconController contentView") || !contentView) return NO;
 
-    uint64_t window = 0;
+    uint64_t app = 0, windows = 0, windowCount = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, contentView,
-            "window", 0, 0, 0, 0, 0, &window, logger, error) || !window)
-        return NO;
-
-    uint64_t rootVC = 0, homeVCSel = 0;
-    arguments[0] = buffer + offsetHomeScreenVC;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &homeVCSel, logger, error,
-            @"sel_registerName(homeScreenViewController)") || !homeVCSel)
-        return NO;
-    checkArgs[0] = window;
-    checkArgs[2] = homeVCSel;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
-            3, NULL, 0, &responds, logger, error,
-            @"window responds homeScreenViewController") || !responds) {
-        if (error) *error = RCError(177,
-            @"homeScreenViewController unavailable on SBHomeScreenWindow");
-        return NO;
-    }
-    uint64_t homeArgs[2] = { window, homeVCSel };
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
-            NULL, 0, &rootVC, logger, error,
-            @"window homeScreenViewController") || !rootVC) return NO;
-
-    uint64_t homeVC = rootVC;
-    uint64_t homeView = 0, homeLayer = 0;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeVC,
-            "view", 0, 0, 0, 0, 0, &homeView, logger, error) || !homeView ||
+            exceptionPort, pending, pendingActive, objcMsgSend, appClass,
+            "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) || !app ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeView,
-            "layer", 0, 0, 0, 0, 0, &homeLayer, logger, error) || !homeLayer)
-        return NO;
+            exceptionPort, pending, pendingActive, objcMsgSend, app,
+            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, windows,
+            "count", 0, 0, 0, 0, 0, &windowCount, logger, error)) return NO;
+    /* Retain the windows array so the scan pauses' autorelease pools cannot
+     * release it. */
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, windows,
+            "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
-    uint64_t homeBounds = 0;
+    uint64_t foundWin = 0, foundVC = 0, foundView = 0, foundLayer = 0;
+    for (uint64_t index = 0; index < windowCount && index < 64; ++index) {
+        if (index && (index % 4) == 0) {
+            if (!RCDuoRemotePhasePause(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, 1, difftimeFn, runLoopFn, runLoopMode,
+                    logger, error, @"scan-checkin")) return NO;
+        }
+        uint64_t win = 0, rootVC = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, windows,
+                "objectAtIndex:", 1, index, 0, 0, 0, &win, logger,
+                error) || !win) continue;
+        uint64_t isHomeWindow = 0, isHomeVC = 0;
+        if (homeWindowClass)
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, win, "isKindOfClass:", 1, homeWindowClass, 0, 0,
+                0, &isHomeWindow, logger, error);
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, win,
+            "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error);
+        if (!isHomeWindow && rootVC && homeClass)
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, rootVC, "isKindOfClass:", 1, homeClass, 0, 0,
+                0, &isHomeVC, logger, error);
+        if (!isHomeWindow && !isHomeVC) continue;
+        foundWin = win;
+        foundVC = rootVC;
+        break;
+    }
+    if (!foundWin) {
+        if (error) *error = RCError(177, @"Home Screen window not found");
+        return NO;
+    }
+    if (foundVC) {
+        if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, foundVC,
+                "view", 0, 0, 0, 0, 0, &foundView, logger, error) &&
+            foundView) {
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, foundView, "layer", 0, 0, 0, 0, 0, &foundLayer,
+                logger, error);
+        }
+    }
+    if (!foundLayer) {
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, foundWin,
+            "layer", 0, 0, 0, 0, 0, &foundLayer, logger, error);
+        foundView = foundWin;
+    }
+    if (!foundLayer) {
+        if (error) *error = RCError(178, @"Home Screen view layer unavailable");
+        return NO;
+    }
+    uint64_t homeView = foundView, homeLayer = foundLayer, homeBounds = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, homeView,
             "valueForKey:", 1, boundsKey3, 0, 0, 0, &homeBounds, logger,
