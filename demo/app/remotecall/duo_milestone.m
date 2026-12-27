@@ -8851,6 +8851,42 @@ static BOOL RCDuoRemoteMessage(
         [NSString stringWithFormat:@"objc:%s", selector]);
 }
 
+static uint64_t RCDuoRemoteSelectorAtOffset(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    uint64_t selRegisterFn, uint64_t buffer, size_t offset,
+    krw_log_block_t logger, NSError **error, NSString *label) {
+    uint64_t arguments[1] = { buffer + offset };
+    uint64_t selector = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &selector, logger, error, label) || !selector) {
+        return 0;
+    }
+    return selector;
+}
+
+static BOOL RCDuoRemoteMessageSelector(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    uint64_t objcMsgSend, uint64_t receiver, uint64_t selector,
+    NSUInteger argumentCount, uint64_t a1, uint64_t a2, uint64_t a3,
+    uint64_t a4, uint64_t *result, krw_log_block_t logger,
+    NSError **error, NSString *label) {
+    uint64_t arguments[6] = { receiver, selector, a1, a2, a3, a4 };
+    if (!selector) {
+        if (error) *error = RCError(165, [NSString stringWithFormat:
+            @"%@ selector was nil", label]);
+        return NO;
+    }
+    return RCDuoRemoteDispatch(
+        signer, targetThread, targetOriginalOptions, exceptionPort,
+        pending, pendingActive, objcMsgSend, arguments, 2 + argumentCount,
+        NULL, 0, result, logger, error, label);
+}
+
 static BOOL RCDuoRemotePhasePause(
     RCDuoPACSigner *signer, uint64_t targetThread,
     uint64_t targetOriginalOptions, mach_port_t exceptionPort,
@@ -9025,6 +9061,15 @@ static BOOL RCDuoRunOverlayInner(
     RC_DUO_APPEND_NS(offsetClassKey, @"class");
     RC_DUO_APPEND_NS(offsetWebKitPath,
         @"/System/Library/Frameworks/WebKit.framework/WebKit");
+    RC_DUO_APPEND_NS(offsetSelSetBackgroundColor, @"setBackgroundColor:");
+    RC_DUO_APPEND_NS(offsetSelSetUnderPageBg, @"setUnderPageBackgroundColor:");
+    RC_DUO_APPEND_NS(offsetSelSetUserInteraction, @"setUserInteractionEnabled:");
+    RC_DUO_APPEND_NS(offsetSelScrollView, @"scrollView");
+    RC_DUO_APPEND_NS(offsetSelSetScrollEnabled, @"setScrollEnabled:");
+    RC_DUO_APPEND_NS(offsetSelSetBounces, @"setBounces:");
+    RC_DUO_APPEND_NS(offsetSelSetInsetBehavior, @"setContentInsetAdjustmentBehavior:");
+    RC_DUO_APPEND_NS(offsetSelLoadHTML, @"loadHTMLString:baseURL:");
+    RC_DUO_APPEND_NS(offsetSelAddSubview, @"addSubview:");
     size_t offsetWidgetURL = length;
     if (hasWidget) {
         NSData *dw_ = [widgetURL dataUsingEncoding:NSUTF8StringEncoding];
@@ -9410,6 +9455,59 @@ static BOOL RCDuoRunOverlayInner(
                 @"dlopen-webkit")) return NO;
         (void)dlopen("/System/Library/Frameworks/WebKit.framework/WebKit",
                      RTLD_NOW);
+        uint64_t selSetBackgroundColor = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelSetBackgroundColor, logger, error,
+            @"sel_registerName(setBackgroundColor:)");
+        uint64_t selSetUnderPageBg = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelSetUnderPageBg, logger, error,
+            @"sel_registerName(setUnderPageBackgroundColor:)");
+        uint64_t selSetUserInteraction = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelSetUserInteraction, logger, error,
+            @"sel_registerName(setUserInteractionEnabled:)");
+        uint64_t selScrollView = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelScrollView, logger, error,
+            @"sel_registerName(scrollView)");
+        uint64_t selSetScrollEnabled = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelSetScrollEnabled, logger, error,
+            @"sel_registerName(setScrollEnabled:)");
+        uint64_t selSetBounces = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelSetBounces, logger, error,
+            @"sel_registerName(setBounces:)");
+        uint64_t selSetInsetBehavior = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelSetInsetBehavior, logger, error,
+            @"sel_registerName(setContentInsetAdjustmentBehavior:)");
+        uint64_t selLoadHTML = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelLoadHTML, logger, error,
+            @"sel_registerName(loadHTMLString:baseURL:)");
+        uint64_t selAddSubview = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort,
+            pending, pendingActive, selRegisterFn, buffer,
+            offsetSelAddSubview, logger, error,
+            @"sel_registerName(addSubview:)");
+        if (!selSetBackgroundColor || !selSetUnderPageBg ||
+            !selSetUserInteraction || !selScrollView ||
+            !selSetScrollEnabled || !selSetBounces ||
+            !selSetInsetBehavior || !selLoadHTML || !selAddSubview) {
+            if (error) *error = RCError(184,
+                @"Could not register WebKit/UIKit selectors in SpringBoard");
+            return NO;
+        }
         uint64_t webViewClass = RCDuoClass(signer, "WKWebView");
         uint64_t colorClass = RCDuoClass(signer, "UIColor");
         if (!webViewClass || !colorClass) {
@@ -9463,47 +9561,54 @@ static BOOL RCDuoRunOverlayInner(
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
                 "setOpaque:", 1, 0, 0, 0, 0, NULL, logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "setBackgroundColor:", 1, clearColor, 0, 0, 0, NULL, logger,
-                error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "setUnderPageBackgroundColor:", 1, clearColor, 0, 0, 0, NULL,
-                logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "setUserInteractionEnabled:", 1, 0, 0, 0, 0, NULL, logger,
-                error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "scrollView", 0, 0, 0, 0, 0, &scrollView, logger, error) ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, widgetView, selSetBackgroundColor, 1, clearColor,
+                0, 0, 0, NULL, logger, error, @"objc:setBackgroundColor:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, widgetView, selSetUnderPageBg, 1, clearColor,
+                0, 0, 0, NULL, logger, error,
+                @"objc:setUnderPageBackgroundColor:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, widgetView, selSetUserInteraction, 1, 0, 0, 0, 0,
+                NULL, logger, error, @"objc:setUserInteractionEnabled:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, widgetView, selScrollView, 0, 0, 0, 0, 0,
+                &scrollView, logger, error, @"objc:scrollView") ||
             !scrollView ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
-                "setBackgroundColor:", 1, clearColor, 0, 0, 0, NULL, logger,
-                error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
-                "setScrollEnabled:", 1, 0, 0, 0, 0, NULL, logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
-                "setBounces:", 1, 0, 0, 0, 0, NULL, logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
-                "setContentInsetAdjustmentBehavior:", 1, 2, 0, 0, 0, NULL,
-                logger, error) ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, scrollView, selSetBackgroundColor, 1, clearColor,
+                0, 0, 0, NULL, logger, error,
+                @"objc:setBackgroundColor:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, scrollView, selSetScrollEnabled, 1, 0, 0, 0, 0,
+                NULL, logger, error, @"objc:setScrollEnabled:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, scrollView, selSetBounces, 1, 0, 0, 0, 0, NULL,
+                logger, error, @"objc:setBounces:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, scrollView, selSetInsetBehavior, 1, 2, 0, 0, 0,
+                NULL, logger, error,
+                @"objc:setContentInsetAdjustmentBehavior:") ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
                 "setValue:forKey:", 2, widgetBoundsValue, frameKey3, 0, 0, NULL,
                 logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "loadHTMLString:baseURL:", 2, widgetHTML, 0, 0, 0, NULL,
-                logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, foundView,
-                "addSubview:", 1, widgetView, 0, 0, 0, NULL, logger, error)) {
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, widgetView, selLoadHTML, 2, widgetHTML, 0, 0, 0,
+                NULL, logger, error, @"objc:loadHTMLString:baseURL:") ||
+            !RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, foundView, selAddSubview, 1, widgetView, 0, 0, 0,
+                NULL, logger, error, @"objc:addSubview:")) {
             if (error) *error = RCError(183,
                 @"SpringBoard could not create the WKWebView overlay");
             return NO;
