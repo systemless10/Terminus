@@ -22,5 +22,10 @@ void RemoteCallRun(void (^phase)(DemoPhase phase));
 /// through SpringBoard RemoteCall.
 void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase phase));
 
+/// Runs Terminus and installs the selected local video plus an optional HTML
+/// widget overlay (empty/nil widgetPath skips the widget) in one RemoteCall run.
+void RemoteCallRunBackdrop(NSString *videoPath, NSString *widgetPath,
+                           void (^phase)(DemoPhase phase));
+
 /// Decompresses a gzip-formatted NSData payload (used by the Frame catalogue API).
 NSData *DriftGunzipData(NSData *data);

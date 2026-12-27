@@ -8935,8 +8935,12 @@ static BOOL RCDuoRunOverlayInner(
     void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
     const char *urlEnv = getenv("DRIFT_VIDEO_URL");
     const char *fileEnv = getenv("DRIFT_VIDEO_FILENAME");
+    const char *widgetEnv = getenv("DRIFT_WIDGET_URL");
     NSString *videoURL = urlEnv ? [NSString stringWithUTF8String:urlEnv] : nil;
     NSString *videoName = fileEnv ? [NSString stringWithUTF8String:fileEnv] : nil;
+    NSString *widgetURL = (widgetEnv && widgetEnv[0]) ?
+        [NSString stringWithUTF8String:widgetEnv] : nil;
+    BOOL hasWidget = widgetURL.length > 0;
     videoName = videoName.lastPathComponent;
     NSString *ext = videoName.pathExtension.lowercaseString;
     if (!videoURL.length || !videoName.length ||
@@ -9019,6 +9023,16 @@ static BOOL RCDuoRunOverlayInner(
     RC_DUO_APPEND_NS(offsetTimerSel, @"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
     RC_DUO_APPEND_NS(offsetPlaySel, @"play");
     RC_DUO_APPEND_NS(offsetClassKey, @"class");
+    RC_DUO_APPEND_NS(offsetWebKitPath,
+        @"/System/Library/Frameworks/WebKit.framework/WebKit");
+    size_t offsetWidgetURL = length;
+    if (hasWidget) {
+        NSData *dw_ = [widgetURL dataUsingEncoding:NSUTF8StringEncoding];
+        if (!dw_.length || dw_.length + 1 > sizeof(table) - length) return NO;
+        memcpy(table + length, dw_.bytes, dw_.length);
+        length += dw_.length;
+        table[length++] = 0;
+    }
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9313,14 +9327,16 @@ static BOOL RCDuoRunOverlayInner(
         return NO;
     }
 
+    uint64_t homeBoundsValue = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            targetViews[0], "valueForKey:", 1, boundsKey3, 0, 0, 0,
+            &homeBoundsValue, logger, error) || !homeBoundsValue) return NO;
+
     uint64_t lastLayer = 0;
     for (NSUInteger ti = 0; ti < targetCount; ++ti) {
-        uint64_t boundsValue = 0, layer = 0;
+        uint64_t layer = 0;
         if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                targetViews[ti], "valueForKey:", 1, boundsKey3, 0, 0, 0,
-                &boundsValue, logger, error) || !boundsValue ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend,
                 playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
                 error) || !layer ||
@@ -9336,7 +9352,7 @@ static BOOL RCDuoRunOverlayInner(
                 error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "setValue:forKey:", 2, boundsValue, frameKey3, 0, 0, NULL,
+                "setValue:forKey:", 2, homeBoundsValue, frameKey3, 0, 0, NULL,
                 logger, error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend,
@@ -9371,12 +9387,128 @@ static BOOL RCDuoRunOverlayInner(
         exceptionPort, pending, pendingActive, objcMsgSend, timerArgs, 6,
         NULL, 0, &keepAliveTimer, logger, error, @"play-timer");
 
+    uint64_t widgetView = 0;
+    if (hasWidget) {
+        if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
+                runLoopMode, logger, error, @"widget-checkin")) return NO;
+        /* Load WebKit inside SpringBoard, and locally so its classes/selectors
+         * resolve to the same shared-cache entries. */
+        arguments[0] = buffer + offsetWebKitPath;
+        arguments[1] = 2; /* RTLD_NOW */
+        uint64_t webkitHandle = 0;
+        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, dlopenFn, arguments, 2,
+                NULL, 0, &webkitHandle, logger, error,
+                @"dlopen-webkit")) return NO;
+        (void)dlopen("/System/Library/Frameworks/WebKit.framework/WebKit",
+                     RTLD_NOW);
+        uint64_t webViewClass = RCDuoClass(signer, "WKWebView");
+        uint64_t colorClass = RCDuoClass(signer, "UIColor");
+        if (!webViewClass || !colorClass) {
+            if (error) *error = RCError(180,
+                @"WebKit classes were unavailable in SpringBoard");
+            return NO;
+        }
+        uint64_t widgetURLString = 0, widgetRemoteURL = 0;
+        uint64_t widgetData = 0, widgetHTML = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+                "stringWithUTF8String:", 1, buffer + offsetWidgetURL, 0, 0, 0,
+                &widgetURLString, logger, error) || !widgetURLString ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
+                "URLWithString:", 1, widgetURLString, 0, 0, 0,
+                &widgetRemoteURL, logger, error) || !widgetRemoteURL ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, dataClass,
+                "dataWithContentsOfURL:", 1, widgetRemoteURL, 0, 0, 0,
+                &widgetData, logger, error) || !widgetData) {
+            if (error) *error = RCError(181,
+                @"SpringBoard could not download the widget HTML");
+            return NO;
+        }
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+                "alloc", 0, 0, 0, 0, 0, &widgetHTML, logger, error) ||
+            !widgetHTML ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetHTML,
+                "initWithData:encoding:", 2, widgetData, 4, 0, 0, &widgetHTML,
+                logger, error) || !widgetHTML) {
+            if (error) *error = RCError(182,
+                @"SpringBoard could not decode the widget HTML");
+            return NO;
+        }
+        uint64_t clearColor = 0, scrollView = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, webViewClass,
+                "alloc", 0, 0, 0, 0, 0, &widgetView, logger, error) ||
+            !widgetView ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "init", 0, 0, 0, 0, 0, &widgetView, logger, error) ||
+            !widgetView ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, colorClass,
+                "clearColor", 0, 0, 0, 0, 0, &clearColor, logger, error) ||
+            !clearColor ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "setOpaque:", 1, 0, 0, 0, 0, NULL, logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "setBackgroundColor:", 1, clearColor, 0, 0, 0, NULL, logger,
+                error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "setUnderPageBackgroundColor:", 1, clearColor, 0, 0, 0, NULL,
+                logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "setUserInteractionEnabled:", 1, 0, 0, 0, 0, NULL, logger,
+                error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "scrollView", 0, 0, 0, 0, 0, &scrollView, logger, error) ||
+            !scrollView ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
+                "setBackgroundColor:", 1, clearColor, 0, 0, 0, NULL, logger,
+                error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
+                "setScrollEnabled:", 1, 0, 0, 0, 0, NULL, logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, scrollView,
+                "setBounces:", 1, 0, 0, 0, 0, NULL, logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "setValue:forKey:", 2, homeBoundsValue, frameKey3, 0, 0, NULL,
+                logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+                "loadHTMLString:baseURL:", 2, widgetHTML, 0, 0, 0, NULL,
+                logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, foundView,
+                "addSubview:", 1, widgetView, 0, 0, 0, NULL, logger, error)) {
+            if (error) *error = RCError(183,
+                @"SpringBoard could not create the WKWebView overlay");
+            return NO;
+        }
+        /* Keep the web view alive across the run-loop pause/return. */
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
+            "retain", 0, 0, 0, 0, 0, NULL, logger, error);
+    }
+
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS home=0x%016llx mode=home-only homeIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx path=%@ restore=outer-run-loop",
+        @"RC DUO CALL drift_video=PASS home=0x%016llx mode=home-only homeIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx widget=0x%016llx path=%@ restore=outer-run-loop",
         foundWin,
         (long long)(homeIndex == UINT64_MAX ? -1 : (int64_t)homeIndex),
         (unsigned long)targetCount, lastLayer, player, keepAliveTimer,
-        remotePath);
+        widgetView, remotePath);
     return YES;
 }
 

@@ -10,6 +10,7 @@ struct ContentView: View {
     @StateObject private var library = WallpaperLibraryStore.shared
     @StateObject private var catalogue = FrameCatalogueService.shared
     @StateObject private var downloader = FrameDownloadManager.shared
+    @StateObject private var widgets = WidgetStore.shared
 
     @State private var selectedTab = 0
     @State private var activePreview: PreviewTarget?
@@ -43,6 +44,16 @@ struct ContentView: View {
                 Label("Catalogue", systemImage: "square.grid.2x2")
             }
             .tag(1)
+
+            WidgetsTabView(
+                store: widgets,
+                library: library,
+                onShowLogs: { showingLogSheet = true }
+            )
+            .tabItem {
+                Label("Widgets", systemImage: "square.on.square.dashed")
+            }
+            .tag(2)
         }
         .tint(.white)
         .fullScreenCover(item: $activePreview) { target in
@@ -746,12 +757,14 @@ private struct WallpaperPreviewSheet: View {
     let target: PreviewTarget
     @ObservedObject var library: WallpaperLibraryStore
     @ObservedObject var downloader: FrameDownloadManager
+    @ObservedObject private var widgetStore = WidgetStore.shared
     let onShowLogs: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showClockOverlay = false
+    @State private var includeWidgets = true
     @State private var applyPhase: ApplyPhase = .idle
     @State private var savedLocal: LocalWallpaper?
     @State private var errorMessage: String?
@@ -783,6 +796,12 @@ private struct WallpaperPreviewSheet: View {
                     isPlaying: shouldPlayPreview
                 )
                 .ignoresSafeArea()
+            }
+
+            if includeWidgets && !applyPhase.isRunning && !widgetStore.enabledWidgets.isEmpty {
+                WidgetPreviewWebView(html: widgetStore.combinedHTML(for: widgetStore.enabledWidgets))
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
 
             VStack(spacing: 0) {
@@ -841,6 +860,7 @@ private struct WallpaperPreviewSheet: View {
             Text(errorMessage ?? "")
         }
         .onAppear {
+            includeWidgets = !widgetStore.enabledWidgets.isEmpty
             if CommandLine.arguments.contains("--auto-run"), let local = effectiveLocal {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     applyLocalWallpaper(local)
@@ -898,6 +918,31 @@ private struct WallpaperPreviewSheet: View {
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
                 }
+            }
+
+            if applyPhase == .idle && !widgetStore.enabledWidgets.isEmpty {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        includeWidgets.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: includeWidgets ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(includeWidgets ? .white : .white.opacity(0.7))
+                        Text("Include \(widgetStore.enabledWidgets.count) widget\(widgetStore.enabledWidgets.count == 1 ? "" : "s")")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Text(widgetStore.enabledWidgets.map(\.name).joined(separator: ", "))
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
 
             if applyPhase.isRunning {
@@ -1056,13 +1101,11 @@ private struct WallpaperPreviewSheet: View {
     private func applyLocalWallpaper(_ wallpaper: LocalWallpaper) {
         guard !applyPhase.isRunning else { return }
 
-        // Release cached thumbnails and catalogue memory before the KASLR memory squeeze.
-        FrameCatalogueService.shared.clearMemoryCaches()
-
         applyPhase = .kaslr
         UIApplication.shared.isIdleTimerDisabled = true
+        let useWidgets = includeWidgets && !widgetStore.enabledWidgets.isEmpty
 
-        RemoteCallRunVideo(wallpaper.url.path) { newPhase in
+        BackdropApplier.apply(wallpaper: wallpaper, includeWidgets: useWidgets) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = ApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
                 applyPhase = mapped
