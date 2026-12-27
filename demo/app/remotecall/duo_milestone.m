@@ -9489,7 +9489,7 @@ static BOOL RCDuoRunOverlayInner(
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
                 objcMsgSend, notificationCenter, addObserverSel, 4, player,
                 observerSpecs[oi].selector, nameString,
-                observerSpecs[oi].object, 0, NULL, logger, error,
+                observerSpecs[oi].object, NULL, logger, error,
                 @"objc:addObserver:selector:name:object:")) return NO;
     }
     if (!RCDuoRemoteMessageSelector(signer, targetThread,
