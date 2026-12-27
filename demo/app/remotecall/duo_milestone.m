@@ -9465,27 +9465,36 @@ static BOOL RCDuoRunOverlayInner(
             "stringWithUTF8String:", 1, buffer + offsetSublayersKey, 0, 0, 0,
             &sublayersKeyString, logger, error) || !sublayersKeyString) return NO;
     uint64_t removedLayers = 0;
-    for (unsigned cleanupIter = 0; cleanupIter < 4; ++cleanupIter) {
-        uint64_t sublayers = 0, sublayerNames = 0, oldLayerIndex = UINT64_MAX;
+    uint64_t existingSublayers = 0, existingSublayerCount = 0;
+    (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcMsgSend, foundLayer,
+        "valueForKey:", 1, sublayersKeyString, 0, 0, 0, &existingSublayers,
+        logger, error);
+    if (existingSublayers) {
         (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, foundLayer,
-            "valueForKey:", 1, sublayersKeyString, 0, 0, 0, &sublayers,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            existingSublayers, "count", 0, 0, 0, 0, 0, &existingSublayerCount,
             logger, error);
-        if (!sublayers ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, sublayers,
-                "valueForKey:", 1, nameKeyString, 0, 0, 0, &sublayerNames,
-                logger, error) || !sublayerNames) break;
+    }
+    uint64_t oldLayers[8] = {0};
+    NSUInteger oldLayerCount = 0;
+    NSUInteger scanCount = (NSUInteger)existingSublayerCount;
+    if (scanCount > 16) scanCount = 16;
+    for (NSUInteger si = 0; si < scanCount && oldLayerCount < 8; ++si) {
+        uint64_t sublayer = 0, isPlayerLayer = 0;
         (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, sublayerNames,
-            "indexOfObject:", 1, markerString, 0, 0, 0, &oldLayerIndex,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            existingSublayers, "objectAtIndex:", 1, si, 0, 0, 0, &sublayer,
             logger, error);
-        if (oldLayerIndex >= 64) break;
-        uint64_t oldLayer = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, sublayers,
-                "objectAtIndex:", 1, oldLayerIndex, 0, 0, 0, &oldLayer,
-                logger, error) || !oldLayer) break;
+        if (!sublayer) continue;
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, sublayer,
+            "isKindOfClass:", 1, playerLayerClass, 0, 0, 0, &isPlayerLayer,
+            logger, error);
+        if (isPlayerLayer) oldLayers[oldLayerCount++] = sublayer;
+    }
+    for (NSUInteger oi = 0; oi < oldLayerCount; ++oi) {
+        uint64_t oldLayer = oldLayers[oi];
         uint64_t oldPlayer = 0;
         (void)RCDuoRemoteMessageSelector(signer, targetThread,
             targetOriginalOptions, exceptionPort, pending, pendingActive,
@@ -9511,10 +9520,10 @@ static BOOL RCDuoRunOverlayInner(
             logger, error, @"objc:removeFromSuperlayer");
         removedLayers++;
     }
-    if (removedLayers) {
-        RCLog(logger, @"RC DUO CALL old_wallpaper_layers_removed=%llu",
-            (unsigned long long)removedLayers);
-    }
+    RCLog(logger,
+        @"RC DUO CALL old_wallpaper_cleanup sublayers=%llu scanned=%lu removed=%llu",
+        (unsigned long long)existingSublayerCount,
+        (unsigned long)scanCount, (unsigned long long)removedLayers);
 
     uint64_t lastLayer = 0;
     for (NSUInteger ti = 0; ti < targetCount; ++ti) {
