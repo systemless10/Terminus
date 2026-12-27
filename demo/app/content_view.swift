@@ -73,9 +73,15 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
             }
-            .frame(maxHeight: 220)
+            .frame(maxHeight: 260)
             .padding(6)
             .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            if !logText.isEmpty {
+                ShareLink(item: logFileURL) {
+                    Label("Share Demo.log", systemImage: "square.and.arrow.up")
+                }
+                .font(.caption)
+            }
             Spacer()
         }
         .padding()
@@ -98,11 +104,14 @@ struct ContentView: View {
         }
     }
 
-    private func loadLog() {
-        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private var logFileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Demo.log")
-        if let text = try? String(contentsOf: url, encoding: .utf8) {
-            logText = text.split(separator: "\n").suffix(14).joined(separator: "\n")
+    }
+
+    private func loadLog() {
+        if let text = try? String(contentsOf: logFileURL, encoding: .utf8) {
+            logText = text.split(separator: "\n").suffix(50).joined(separator: "\n")
         }
     }
 

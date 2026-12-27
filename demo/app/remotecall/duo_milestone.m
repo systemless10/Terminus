@@ -9096,6 +9096,25 @@ static BOOL RCDuoRunOverlay(
             runLoopMode, logger, error, @"drift-download-checkin")) return NO;
     if (progress) progress(3);
 
+    /* Recreate the strings consumed after the run-loop pause. The pause's
+     * autorelease pool can free earlier remote NSStrings. */
+    uint64_t pathString3 = 0, gravityString3 = 0, frameKey3 = 0, boundsKey3 = 0;
+#define RC_DUO_STRING3(storage, offset) \
+    do { if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions, \
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass, \
+            "stringWithUTF8String:", 1, buffer + offset, 0, 0, 0, \
+            &(storage), logger, error)) return NO; } while (0)
+    RC_DUO_STRING3(pathString3, offsetPath);
+    RC_DUO_STRING3(gravityString3, offsetGravity);
+    RC_DUO_STRING3(frameKey3, offsetFrameKey);
+    RC_DUO_STRING3(boundsKey3, offsetBoundsKey);
+#undef RC_DUO_STRING3
+    if (!avHandle) {
+        if (error) *error = RCError(172,
+            @"SpringBoard could not load AVFoundation");
+        return NO;
+    }
+
     uint64_t fileURL = 0, item = 0, player = 0, looper = 0, layer = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
@@ -9132,7 +9151,7 @@ static BOOL RCDuoRunOverlay(
             logger, error) || !layer ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setVideoGravity:", 1, gravityString, 0, 0, 0, NULL, logger,
+            "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
             error)) return NO;
 
     uint64_t app = 0, windows = 0, host = 0, rootVC = 0, rootView = 0;
@@ -9170,11 +9189,11 @@ static BOOL RCDuoRunOverlay(
     }
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, host,
-            "valueForKey:", 1, boundsKey, 0, 0, 0, &boundsValue, logger,
+            "valueForKey:", 1, boundsKey3, 0, 0, 0, &boundsValue, logger,
             error) || !boundsValue ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setValue:forKey:", 2, boundsValue, frameKey, 0, 0, NULL, logger,
+            "setValue:forKey:", 2, boundsValue, frameKey3, 0, 0, NULL, logger,
             error) ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, targetLayer,
