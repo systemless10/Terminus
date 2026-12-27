@@ -8986,6 +8986,9 @@ static BOOL RCDuoRunOverlay(
         @"/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
     RC_DUO_APPEND_NS(offsetHomeClass, @"SBHomeScreenViewController");
     RC_DUO_APPEND_NS(offsetLockClass, @"CSCoverSheetViewController");
+    RC_DUO_APPEND_NS(offsetSBIconClass, @"SBIconController");
+    RC_DUO_APPEND_NS(offsetSharedInstance, @"sharedInstance");
+    RC_DUO_APPEND_NS(offsetHomeScreenVC, @"homeScreenViewController");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9101,7 +9104,6 @@ static BOOL RCDuoRunOverlay(
     /* Recreate the strings consumed after the run-loop pause. The pause's
      * autorelease pool can free earlier remote NSStrings. */
     uint64_t pathString3 = 0, gravityString3 = 0, frameKey3 = 0, boundsKey3 = 0;
-    uint64_t homeClassString = 0, lockClassString = 0;
 #define RC_DUO_STRING3(storage, offset) \
     do { if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions, \
             exceptionPort, pending, pendingActive, objcMsgSend, stringClass, \
@@ -9111,8 +9113,6 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_STRING3(gravityString3, offsetGravity);
     RC_DUO_STRING3(frameKey3, offsetFrameKey);
     RC_DUO_STRING3(boundsKey3, offsetBoundsKey);
-    RC_DUO_STRING3(homeClassString, offsetHomeClass);
-    RC_DUO_STRING3(lockClassString, offsetLockClass);
 #undef RC_DUO_STRING3
     if (!avHandle) {
         if (error) *error = RCError(172,
@@ -9151,195 +9151,153 @@ static BOOL RCDuoRunOverlay(
             exceptionPort, pending, pendingActive, objcMsgSend, looper,
             "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
-    uint64_t app = 0, windows = 0, windowCount = 0;
+    uint64_t app = 0, windows = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, appClass,
             "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) || !app ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, app,
-            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, windows,
-            "count", 0, 0, 0, 0, 0, &windowCount, logger, error)) return NO;
+            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows)
+        return NO;
 
-    uint64_t nsClassFromStringFn =
-        (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "NSClassFromString");
-    uint64_t homeClass = 0, lockClass = 0;
-    if (nsClassFromStringFn) {
-        arguments[0] = homeClassString;
-        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, nsClassFromStringFn,
-            arguments, 1, NULL, 0, &homeClass, logger, error,
-            @"NSClassFromString(home)");
-        arguments[0] = lockClassString;
-        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, nsClassFromStringFn,
-            arguments, 1, NULL, 0, &lockClass, logger, error,
-            @"NSClassFromString(lock)");
+    uint64_t objcGetClassFn =
+        (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "objc_getClass");
+    uint64_t selRegisterFn =
+        (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "sel_registerName");
+    if (!objcGetClassFn || !selRegisterFn) {
+        if (error) *error = RCError(173,
+            @"Objective-C runtime lookup symbols unavailable");
+        return NO;
     }
 
-    uint64_t targetLayers[64] = {0};
-    uint64_t targetBounds[64] = {0};
-    NSUInteger targetCount = 0;
-    uint64_t queueVC[128] = {0};
-    uint64_t queueBounds[128] = {0};
-    NSUInteger qh = 0, qt = 0;
-
-    for (uint64_t index = 0; index < windowCount && index < 64; ++index) {
-        uint64_t win = 0, rootVC = 0, boundsValue = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, windows,
-                "objectAtIndex:", 1, index, 0, 0, 0, &win, logger,
-                error) || !win) continue;
-        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, win,
-            "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error);
-        if (!rootVC) continue;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, win,
-                "valueForKey:", 1, boundsKey3, 0, 0, 0, &boundsValue, logger,
-                error) || !boundsValue) continue;
-        if (qt < 128) {
-            queueVC[qt] = rootVC;
-            queueBounds[qt] = boundsValue;
-            qt++;
-        }
+    uint64_t iconControllerClass = 0;
+    arguments[0] = buffer + offsetSBIconClass;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcGetClassFn, arguments,
+            1, NULL, 0, &iconControllerClass, logger, error,
+            @"objc_getClass(SBIconController)") || !iconControllerClass) {
+        if (error) *error = RCError(174,
+            @"SBIconController class was not found in SpringBoard");
+        return NO;
     }
+    uint64_t sharedSel = 0, homeVCSel = 0;
+    arguments[0] = buffer + offsetSharedInstance;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &sharedSel, logger, error,
+            @"sel_registerName(sharedInstance)") || !sharedSel) return NO;
+    arguments[0] = buffer + offsetHomeScreenVC;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
+            1, NULL, 0, &homeVCSel, logger, error,
+            @"sel_registerName(homeScreenViewController)") || !homeVCSel)
+        return NO;
 
-    while (qh < qt && targetCount < 64) {
-        uint64_t vc = queueVC[qh];
-        uint64_t boundsValue = queueBounds[qh];
-        qh++;
-        uint64_t isHome = 0, isLock = 0;
-        if (homeClass)
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, vc, "isKindOfClass:", 1, homeClass, 0, 0, 0,
-                &isHome, logger, error);
-        if (!isHome && lockClass)
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, vc, "isKindOfClass:", 1, lockClass, 0, 0, 0,
-                &isLock, logger, error);
-        if (isHome || isLock) {
-            uint64_t view = 0, layer = 0;
-            if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend, vc,
-                    "view", 0, 0, 0, 0, 0, &view, logger, error) && view &&
-                RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend, view,
-                    "layer", 0, 0, 0, 0, 0, &layer, logger, error) && layer) {
-                targetLayers[targetCount] = layer;
-                targetBounds[targetCount] = boundsValue;
-                targetCount++;
-            }
-        }
-        uint64_t children = 0, childCount = 0;
-        if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, vc,
-                "childViewControllers", 0, 0, 0, 0, 0, &children, logger,
-                error) && children &&
-            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, children,
-                "count", 0, 0, 0, 0, 0, &childCount, logger, error)) {
-            for (uint64_t ci = 0; ci < childCount && ci < 16 && qt < 128; ++ci) {
-                uint64_t child = 0;
-                if (RCDuoRemoteMessage(signer, targetThread,
-                        targetOriginalOptions, exceptionPort, pending,
-                        pendingActive, objcMsgSend, children,
-                        "objectAtIndex:", 1, ci, 0, 0, 0, &child, logger,
-                        error) && child) {
-                    queueVC[qt] = child;
-                    queueBounds[qt] = boundsValue;
-                    qt++;
-                }
-            }
-        }
+    uint64_t sharedArgs[3] = { iconControllerClass, sharedSel, 0 };
+    uint64_t responds = 0, iconController = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, sharedArgs,
+            2, NULL, 0, &responds, logger, error,
+            @"SBIconController responds sharedInstance") || !responds) {
+        if (error) *error = RCError(175,
+            @"SBIconController sharedInstance unavailable");
+        return NO;
     }
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, sharedArgs,
+            2, NULL, 0, &iconController, logger, error,
+            @"SBIconController sharedInstance") || !iconController) return NO;
 
-    /* Fallback: if the named controllers were not found, use every window's
-     * root view layer. */
-    if (targetCount == 0) {
-        for (uint64_t index = 0; index < windowCount && index < 12 &&
-                 targetCount < 64; ++index) {
-            uint64_t win = 0, rootVC = 0, rootView = 0, rootLayer = 0;
-            uint64_t hostLayer = 0, boundsValue = 0;
-            if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend,
-                    windows, "objectAtIndex:", 1, index, 0, 0, 0, &win,
-                    logger, error) || !win) continue;
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, win, "rootViewController", 0, 0, 0, 0, 0,
-                &rootVC, logger, error);
-            if (rootVC &&
-                RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend, rootVC,
-                    "view", 0, 0, 0, 0, 0, &rootView, logger, error) &&
-                rootView &&
-                RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend,
-                    rootView, "layer", 0, 0, 0, 0, 0, &rootLayer, logger,
-                    error) && rootLayer) {
-                rootView = 0;
-            } else {
-                rootLayer = 0;
-                (void)RCDuoRemoteMessage(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, win, "layer", 0, 0, 0, 0, 0,
-                    &hostLayer, logger, error);
-                rootLayer = hostLayer;
-            }
-            if (!rootLayer ||
-                !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend, win,
-                    "valueForKey:", 1, boundsKey3, 0, 0, 0, &boundsValue,
-                    logger, error) || !boundsValue) continue;
-            targetLayers[targetCount] = rootLayer;
-            targetBounds[targetCount] = boundsValue;
-            targetCount++;
-        }
+    uint64_t homeArgs[3] = { iconController, homeVCSel, 0 };
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
+            NULL, 0, &responds, logger, error,
+            @"SBIconController responds homeScreenViewController") ||
+        !responds) {
+        if (error) *error = RCError(176,
+            @"homeScreenViewController unavailable on SBIconController");
+        return NO;
     }
+    uint64_t homeVC = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
+            NULL, 0, &homeVC, logger, error,
+            @"SBIconController homeScreenViewController") || !homeVC) return NO;
 
-    uint64_t installedLayer = 0;
-    NSUInteger installedCount = 0;
-    for (NSUInteger ti = 0; ti < targetCount; ++ti) {
-        uint64_t layer = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
-                error) || !layer ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
-                error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, layer,
-                "setValue:forKey:", 2, targetBounds[ti], frameKey3, 0, 0, NULL,
-                logger, error) ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend,
-                targetLayers[ti], "insertSublayer:atIndex:", 2, layer, 0, 0, 0,
-                NULL, logger, error)) continue;
-        if (!installedLayer) installedLayer = layer;
-        installedCount++;
-    }
-    if (!installedCount) return NO;
+    uint64_t homeView = 0, homeLayer = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeVC,
+            "view", 0, 0, 0, 0, 0, &homeView, logger, error) || !homeView ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeView,
+            "layer", 0, 0, 0, 0, 0, &homeLayer, logger, error) || !homeLayer)
+        return NO;
+
+    uint64_t homeBounds = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeView,
+            "valueForKey:", 1, boundsKey3, 0, 0, 0, &homeBounds, logger,
+            error) || !homeBounds) return NO;
+
+    uint64_t fileURL = 0, item = 0, player = 0, looper = 0, layer = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
+            "fileURLWithPath:", 1, pathString3, 0, 0, 0, &fileURL, logger,
+            error) || !fileURL ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            playerItemClass, "playerItemWithURL:", 1, fileURL, 0, 0, 0,
+            &item, logger, error) || !item ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            queuePlayerClass, "alloc", 0, 0, 0, 0, 0, &player, logger,
+            error) || !player ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "init", 0, 0, 0, 0, 0, &player, logger, error) || !player ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "setMuted:", 1, 1, 0, 0, 0, NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "setPreventsDisplaySleepDuringVideoPlayback:", 1, 0, 0, 0, 0,
+            NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, looperClass,
+            "playerLooperWithPlayer:templateItem:", 2, player, item, 0, 0,
+            &looper, logger, error) || !looper ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, looper,
+            "retain", 0, 0, 0, 0, 0, NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend,
+            playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
+            error) || !layer ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
+            error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, layer,
+            "setValue:forKey:", 2, homeBounds, frameKey3, 0, 0, NULL, logger,
+            error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, homeLayer,
+            "insertSublayer:atIndex:", 2, layer, 0, 0, 0, NULL, logger,
+            error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, player,
             "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS windows=%lu controllers=%lu targeted=%lu installed=%lu layer=0x%016llx player=0x%016llx homeClass=0x%016llx lockClass=0x%016llx path=%@ restore=outer-run-loop",
-        (unsigned long)windowCount, (unsigned long)qt,
-        (unsigned long)targetCount, (unsigned long)installedCount,
-        installedLayer, player, homeClass, lockClass, remotePath);
+        @"RC DUO CALL drift_video=PASS class=0x%016llx controller=0x%016llx view=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
+        iconControllerClass, homeVC, homeView, layer, player, remotePath);
     return YES;
 }
 
