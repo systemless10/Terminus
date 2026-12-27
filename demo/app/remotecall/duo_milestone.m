@@ -9115,10 +9115,10 @@ static BOOL RCDuoRunOverlay(
         return NO;
     }
 
-    uint64_t fileURL = 0, item = 0, player = 0, looper = 0, layer = 0;
+    uint64_t fileURL = 0, item = 0, player = 0, looper = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
-            "fileURLWithPath:", 1, pathString, 0, 0, 0, &fileURL, logger,
+            "fileURLWithPath:", 1, pathString3, 0, 0, 0, &fileURL, logger,
             error) || !fileURL ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend,
@@ -9144,24 +9144,9 @@ static BOOL RCDuoRunOverlay(
             &looper, logger, error) || !looper ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, looper,
-            "retain", 0, 0, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend,
-            playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
-            error) || !layer ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
-            error)) return NO;
+            "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
-    uint64_t app = 0, windows = 0, host = 0, rootVC = 0, rootView = 0;
-    uint64_t rootLayer = 0, hostLayer = 0, targetLayer = 0, boundsValue = 0;
+    uint64_t app = 0, windows = 0, windowCount = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, appClass,
             "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) || !app ||
@@ -9170,48 +9155,80 @@ static BOOL RCDuoRunOverlay(
             "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, windows,
-            "firstObject", 0, 0, 0, 0, 0, &host, logger, error) || !host)
-        return NO;
-    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, host,
-            "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error)) {
-        rootVC = 0;
+            "count", 0, 0, 0, 0, 0, &windowCount, logger, error)) return NO;
+
+    uint64_t installedWindow = 0, installedLayer = 0;
+    NSUInteger installedCount = 0;
+    for (uint64_t index = 0; index < windowCount && index < 12; ++index) {
+        uint64_t win = 0, rootVC = 0, rootView = 0, rootLayer = 0;
+        uint64_t hostLayer = 0, targetLayer = 0, boundsValue = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, windows,
+                "objectAtIndex:", 1, index, 0, 0, 0, &win, logger,
+                error) || !win) continue;
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, win,
+            "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error);
+        if (rootVC &&
+            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, rootVC,
+                "view", 0, 0, 0, 0, 0, &rootView, logger, error) && rootView &&
+            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, rootView,
+                "layer", 0, 0, 0, 0, 0, &rootLayer, logger, error) &&
+            rootLayer) {
+            targetLayer = rootLayer;
+        } else {
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, win, "layer", 0, 0, 0, 0, 0, &hostLayer, logger,
+                error);
+            targetLayer = hostLayer;
+        }
+        if (!targetLayer ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, win,
+                "valueForKey:", 1, boundsKey3, 0, 0, 0, &boundsValue, logger,
+                error) || !boundsValue) continue;
+
+        uint64_t layer = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                playerLayerClass, "alloc", 0, 0, 0, 0, 0, &layer, logger,
+                error) || !layer ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setVideoGravity:", 1, gravityString3, 0, 0, 0, NULL, logger,
+                error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setValue:forKey:", 2, boundsValue, frameKey3, 0, 0, NULL,
+                logger, error) ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, targetLayer,
+                "insertSublayer:atIndex:", 2, layer, 0, 0, 0, NULL, logger,
+                error)) continue;
+        if (!installedWindow) {
+            installedWindow = win;
+            installedLayer = layer;
+        }
+        installedCount++;
     }
-    if (rootVC &&
-        RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, rootVC,
-            "view", 0, 0, 0, 0, 0, &rootView, logger, error) && rootView &&
-        RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, rootView,
-            "layer", 0, 0, 0, 0, 0, &rootLayer, logger, error) && rootLayer) {
-        targetLayer = rootLayer;
-    } else if (RCDuoRemoteMessage(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, host, "layer", 0, 0, 0, 0, 0, &hostLayer, logger,
-            error) && hostLayer) {
-        targetLayer = hostLayer;
-    } else {
-        return NO;
-    }
+    if (!installedCount) return NO;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, host,
-            "valueForKey:", 1, boundsKey3, 0, 0, 0, &boundsValue, logger,
-            error) || !boundsValue ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, layer,
-            "setValue:forKey:", 2, boundsValue, frameKey3, 0, 0, NULL, logger,
-            error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, targetLayer,
-            "insertSublayer:atIndex:", 2, layer, 0, 0, 0, NULL, logger,
-            error) ||
-        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, player,
             "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS window=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
-        host, layer, player, remotePath);
+        @"RC DUO CALL drift_video=PASS windows=%lu installed=%lu window=0x%016llx layer=0x%016llx player=0x%016llx path=%@ restore=outer-run-loop",
+        (unsigned long)windowCount, (unsigned long)installedCount,
+        installedWindow, installedLayer, player, remotePath);
     return YES;
 }
 
