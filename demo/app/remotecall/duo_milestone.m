@@ -9170,18 +9170,12 @@ static BOOL RCDuoRunOverlay(
             @"SBIconController class was not found in SpringBoard");
         return NO;
     }
-    uint64_t sharedSel = 0, homeVCSel = 0, respondsSel = 0;
+    uint64_t sharedSel = 0, respondsSel = 0;
     arguments[0] = buffer + offsetSharedInstance;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, selRegisterFn, arguments,
             1, NULL, 0, &sharedSel, logger, error,
             @"sel_registerName(sharedInstance)") || !sharedSel) return NO;
-    arguments[0] = buffer + offsetHomeScreenVC;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, selRegisterFn, arguments,
-            1, NULL, 0, &homeVCSel, logger, error,
-            @"sel_registerName(homeScreenViewController)") || !homeVCSel)
-        return NO;
     arguments[0] = buffer + offsetRespondsToSelector;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, selRegisterFn, arguments,
@@ -9205,24 +9199,7 @@ static BOOL RCDuoRunOverlay(
             2, NULL, 0, &iconController, logger, error,
             @"SBIconController sharedInstance") || !iconController) return NO;
 
-    checkArgs[0] = iconController;
-    checkArgs[2] = homeVCSel;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, checkArgs,
-            3, NULL, 0, &responds, logger, error,
-            @"SBIconController responds homeScreenViewController") ||
-        !responds) {
-        if (error) *error = RCError(176,
-            @"homeScreenViewController unavailable on SBIconController");
-        return NO;
-    }
-    uint64_t homeArgs[2] = { iconController, homeVCSel };
-    uint64_t homeVC = 0;
-    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, homeArgs, 2,
-            NULL, 0, &homeVC, logger, error,
-            @"SBIconController homeScreenViewController") || !homeVC) return NO;
-
+    uint64_t homeVC = iconController;
     uint64_t homeView = 0, homeLayer = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, homeVC,
