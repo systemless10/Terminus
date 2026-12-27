@@ -8949,20 +8949,20 @@ static BOOL RCDuoRunOverlay(
             signer, runLoopMode, NO, &runLoopMode, error,
             @"kCFRunLoopDefaultMode")) return NO;
 
+    uint64_t dlopenFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "dlopen");
+    if (!dlopenFn) {
+        if (error) *error = RCError(164, @"dlopen symbol was unavailable");
+        return NO;
+    }
     uint64_t appClass = RCDuoClass(signer, "UIApplication");
     uint64_t stringClass = RCDuoClass(signer, "NSString");
     uint64_t fileManagerClass = RCDuoClass(signer, "NSFileManager");
     uint64_t urlClass = RCDuoClass(signer, "NSURL");
     uint64_t dataClass = RCDuoClass(signer, "NSData");
-    uint64_t queuePlayerClass = RCDuoClass(signer, "AVQueuePlayer");
-    uint64_t playerItemClass = RCDuoClass(signer, "AVPlayerItem");
-    uint64_t looperClass = RCDuoClass(signer, "AVPlayerLooper");
-    uint64_t playerLayerClass = RCDuoClass(signer, "AVPlayerLayer");
     if (!appClass || !stringClass || !fileManagerClass || !urlClass ||
-        !dataClass || !queuePlayerClass || !playerItemClass ||
-        !looperClass || !playerLayerClass) {
+        !dataClass) {
         if (error) *error = RCError(165,
-            @"Drift/AVFoundation class resolution failed");
+            @"Drift/UIKit class resolution failed");
         return NO;
     }
 
@@ -8982,6 +8982,8 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_APPEND_NS(offsetGravity, @"AVLayerVideoGravityResizeAspectFill");
     RC_DUO_APPEND_NS(offsetFrameKey, @"frame");
     RC_DUO_APPEND_NS(offsetBoundsKey, @"bounds");
+    RC_DUO_APPEND_NS(offsetAVPath,
+        @"/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9012,6 +9014,25 @@ static BOOL RCDuoRunOverlay(
         if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, setjmpFn, arguments, 1,
                 data, 10, NULL, logger, error, @"setjmp-spill")) return NO;
+    }
+
+    /* Load AVFoundation inside SpringBoard before using its class objects. */
+    arguments[0] = buffer + offsetAVPath;
+    arguments[1] = 2; /* RTLD_NOW */
+    uint64_t avHandle = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, dlopenFn, arguments, 2,
+            NULL, 0, &avHandle, logger, error, @"dlopen-avfoundation")) return NO;
+
+    uint64_t queuePlayerClass = RCDuoClass(signer, "AVQueuePlayer");
+    uint64_t playerItemClass = RCDuoClass(signer, "AVPlayerItem");
+    uint64_t looperClass = RCDuoClass(signer, "AVPlayerLooper");
+    uint64_t playerLayerClass = RCDuoClass(signer, "AVPlayerLayer");
+    if (!queuePlayerClass || !playerItemClass || !looperClass ||
+        !playerLayerClass) {
+        if (error) *error = RCError(165,
+            @"Drift/AVFoundation class resolution failed");
+        return NO;
     }
 
     uint64_t urlString = 0, dirString = 0, pathString = 0;

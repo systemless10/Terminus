@@ -496,7 +496,7 @@ static size_t squeeze_margin(void)
 		uint64_t mem = 0;
 		size_t len = sizeof(mem);
 		if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0 && mem) {
-			uint64_t m = mem / 8;
+			uint64_t m = mem / 5;
 			if (m < SQ_APP_MARGIN) m = SQ_APP_MARGIN;
 			if (m > (2ull << 30)) m = (2ull << 30);
 			margin = (size_t)m;

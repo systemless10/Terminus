@@ -106,7 +106,7 @@ static BOOL RunLegacy(KRWInfo info, void (^report)(DemoPhase))
 static void RunRemoteCallFlow(void (^phase)(DemoPhase))
 {
     void (^report)(DemoPhase) = [phase copy];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    {
         NSString *machine = nil;
         NSString *build = nil;
         RCDemoTarget target = RCDemoCurrentTarget(&machine, &build);
@@ -150,7 +150,7 @@ static void RunRemoteCallFlow(void (^phase)(DemoPhase))
         BOOL passed = x1RemoteCall ? RunDuo(report) :
             RunLegacy(info, report);
         report(passed ? DemoPhaseDone : DemoPhaseFailed);
-    });
+    }
 }
 
 static int gDriftServerFD = -1;
