@@ -21,3 +21,6 @@ void RemoteCallRun(void (^phase)(DemoPhase phase));
 /// Runs Terminus and installs the selected local video as a Drift wallpaper
 /// through SpringBoard RemoteCall.
 void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase phase));
+
+/// Decompresses a gzip-formatted NSData payload (used by the Frame catalogue API).
+NSData *DriftGunzipData(NSData *data);

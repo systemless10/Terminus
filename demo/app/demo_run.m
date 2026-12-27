@@ -10,7 +10,9 @@
 #import <arpa/inet.h>
 #import <netinet/in.h>
 #import <sys/socket.h>
+#import <sys/stat.h>
 #import <unistd.h>
+#import <zlib.h>
 
 static void DemoLog(NSString *line)
 {
@@ -168,8 +170,10 @@ static void StopDriftVideoServer(void)
 static BOOL StartDriftVideoServer(NSString *path, uint16_t *portOut)
 {
     StopDriftVideoServer();
-    NSData *video = [NSData dataWithContentsOfFile:path];
-    if (!video.length) return NO;
+    struct stat st = {0};
+    if (stat(path.fileSystemRepresentation, &st) != 0 || st.st_size <= 0) {
+        return NO;
+    }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return NO;
     int one = 1;
@@ -199,27 +203,34 @@ static BOOL StartDriftVideoServer(NSString *path, uint16_t *portOut)
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
             char request[2048];
             (void)recv(client, request, sizeof(request) - 1, 0);
-            NSData *payload = [NSData dataWithContentsOfFile:servedPath];
-            NSString *header = [NSString stringWithFormat:
-                @"HTTP/1.0 200 OK\r\nContent-Type: video/mp4\r\n"
-                 "Content-Length: %lu\r\nConnection: close\r\n\r\n",
-                (unsigned long)payload.length];
-            NSData *head = [header dataUsingEncoding:NSUTF8StringEncoding];
-            const uint8_t *bytes = head.bytes;
-            size_t remaining = head.length;
-            while (remaining) {
-                ssize_t sent = send(client, bytes, remaining, 0);
-                if (sent <= 0) break;
-                bytes += sent;
-                remaining -= (size_t)sent;
-            }
-            bytes = payload.bytes;
-            remaining = payload.length;
-            while (remaining) {
-                ssize_t sent = send(client, bytes, remaining, 0);
-                if (sent <= 0) break;
-                bytes += sent;
-                remaining -= (size_t)sent;
+            @autoreleasepool {
+                NSData *payload = [NSData dataWithContentsOfFile:servedPath
+                                                         options:NSDataReadingMappedIfSafe
+                                                           error:nil];
+                if (payload.length) {
+                    NSString *header = [NSString stringWithFormat:
+                        @"HTTP/1.0 200 OK\r\nContent-Type: video/mp4\r\n"
+                         "Content-Length: %lu\r\nConnection: close\r\n\r\n",
+                        (unsigned long)payload.length];
+                    NSData *head = [header dataUsingEncoding:NSUTF8StringEncoding];
+                    const uint8_t *bytes = head.bytes;
+                    size_t remaining = head.length;
+                    while (remaining) {
+                        ssize_t sent = send(client, bytes, remaining, 0);
+                        if (sent <= 0) break;
+                        bytes += sent;
+                        remaining -= (size_t)sent;
+                    }
+                    bytes = payload.bytes;
+                    remaining = payload.length;
+                    while (remaining) {
+                        size_t chunk = remaining > 65536 ? 65536 : remaining;
+                        ssize_t sent = send(client, bytes, chunk, 0);
+                        if (sent <= 0) break;
+                        bytes += sent;
+                        remaining -= (size_t)sent;
+                    }
+                }
             }
             close(client);
         }
@@ -232,18 +243,51 @@ void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase))
     void (^report)(DemoPhase) = [phase copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         uint16_t port = 0;
-        NSString *name = videoPath.lastPathComponent;
-        if (!name.length || !StartDriftVideoServer(videoPath, &port)) {
+        NSString *ext = videoPath.pathExtension.lowercaseString;
+        if (![ext isEqualToString:@"mp4"] && ![ext isEqualToString:@"mov"]) {
             if (report) report(DemoPhaseFailed);
             return;
         }
+        if (!StartDriftVideoServer(videoPath, &port)) {
+            if (report) report(DemoPhaseFailed);
+            return;
+        }
+        /* Always serve under a short ASCII name so NSURL URLWithString: in
+         * SpringBoard never fails on Unicode or spaces in user/catalogue titles. */
+        NSString *safeName = [@"clip." stringByAppendingString:ext];
         NSString *url = [NSString stringWithFormat:
-            @"http://127.0.0.1:%u/%@", port, name];
+            @"http://127.0.0.1:%u/%@", port, safeName];
         setenv("DRIFT_VIDEO_URL", url.UTF8String, 1);
-        setenv("DRIFT_VIDEO_FILENAME", name.UTF8String, 1);
+        setenv("DRIFT_VIDEO_FILENAME", safeName.UTF8String, 1);
         RunRemoteCallFlow(report);
         StopDriftVideoServer();
     });
+}
+
+NSData *DriftGunzipData(NSData *data)
+{
+    if (!data.length) return nil;
+    z_stream stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.next_in = (Bytef *)data.bytes;
+    stream.avail_in = (uInt)data.length;
+    if (inflateInit2(&stream, 15 + 32) != Z_OK) {
+        return nil;
+    }
+    NSMutableData *output = [NSMutableData dataWithCapacity:data.length * 4];
+    uint8_t chunk[32768];
+    int status = Z_OK;
+    while (status == Z_OK) {
+        stream.next_out = chunk;
+        stream.avail_out = sizeof(chunk);
+        status = inflate(&stream, Z_NO_FLUSH);
+        size_t produced = sizeof(chunk) - stream.avail_out;
+        if (produced > 0) {
+            [output appendBytes:chunk length:produced];
+        }
+    }
+    inflateEnd(&stream);
+    return status == Z_STREAM_END ? output : nil;
 }
 
 void RemoteCallRun(void (^phase)(DemoPhase))

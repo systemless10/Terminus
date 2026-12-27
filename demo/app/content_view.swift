@@ -1,8 +1,716 @@
+import AVFoundation
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+// MARK: - Root Tab Shell
 
 struct ContentView: View {
-    private enum Phase: Int {
+    @StateObject private var library = WallpaperLibraryStore.shared
+    @StateObject private var catalogue = FrameCatalogueService.shared
+    @StateObject private var downloader = FrameDownloadManager.shared
+
+    @State private var selectedTab = 0
+    @State private var activePreview: PreviewTarget?
+    @State private var showingLogSheet = false
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            LibraryTabView(
+                library: library,
+                onSelect: { activePreview = .local($0) },
+                onShowLogs: { showingLogSheet = true }
+            )
+            .tabItem {
+                Label("Library", systemImage: "photo.stack")
+            }
+            .tag(0)
+
+            CatalogueTabView(
+                catalogue: catalogue,
+                library: library,
+                downloader: downloader,
+                onSelect: { item in
+                    if let saved = library.savedWallpaper(forRemoteID: item.id) {
+                        activePreview = .local(saved)
+                    } else {
+                        activePreview = .remote(item)
+                    }
+                }
+            )
+            .tabItem {
+                Label("Catalogue", systemImage: "square.grid.2x2")
+            }
+            .tag(1)
+        }
+        .tint(.white)
+        .fullScreenCover(item: $activePreview) { target in
+            WallpaperPreviewSheet(
+                target: target,
+                library: library,
+                downloader: downloader,
+                onShowLogs: { showingLogSheet = true }
+            )
+        }
+        .sheet(isPresented: $showingLogSheet) {
+            LogViewerSheet()
+        }
+        .onAppear {
+            handleLaunchArguments()
+        }
+    }
+
+    private func handleLaunchArguments() {
+        let args = CommandLine.arguments
+        guard args.contains("--auto-run") else { return }
+        let requestedName = args
+            .first(where: { $0.hasPrefix("--clip=") })
+            .map { String($0.dropFirst("--clip=".count)) } ?? "Lagoon"
+        if let clip = library.wallpapers.first(where: { $0.name == requestedName }) ?? library.wallpapers.first {
+            activePreview = .local(clip)
+        }
+    }
+}
+
+// MARK: - Preview Target
+
+enum PreviewTarget: Identifiable, Hashable {
+    case local(LocalWallpaper)
+    case remote(FrameWallpaper)
+
+    var id: String {
+        switch self {
+        case .local(let w): return "local:\(w.id)"
+        case .remote(let f): return "remote:\(f.id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .local(let w): return w.name
+        case .remote(let f): return f.name
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .local(let w):
+            return [w.author, w.sizeString].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        case .remote(let f):
+            return [f.author, f.sizeString].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+    }
+
+    var streamURL: URL {
+        switch self {
+        case .local(let w): return w.url
+        case .remote(let f): return f.videoURL
+        }
+    }
+}
+
+// MARK: - Library Tab
+
+private struct LibraryTabView: View {
+    @ObservedObject var library: WallpaperLibraryStore
+    let onSelect: (LocalWallpaper) -> Void
+    let onShowLogs: () -> Void
+
+    @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
+    @State private var pickedPhotoItem: PhotosPickerItem?
+    @State private var isImporting = false
+    @State private var errorMessage: String?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+    ]
+
+    private var savedItems: [LocalWallpaper] {
+        library.wallpapers.filter { $0.source != .bundled }
+    }
+
+    private var bundledItems: [LocalWallpaper] {
+        library.wallpapers.filter { $0.source == .bundled }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if !savedItems.isEmpty {
+                        sectionHeader("Saved", count: savedItems.count)
+                        grid(for: savedItems)
+                    }
+
+                    sectionHeader(savedItems.isEmpty ? "Wallpapers" : "Built-in", count: bundledItems.count)
+                    grid(for: bundledItems)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(Color(uiColor: .systemBackground))
+            .navigationTitle("Drift")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(action: onShowLogs) {
+                        Image(systemName: "doc.text")
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Logs")
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button {
+                            showingPhotoPicker = true
+                        } label: {
+                            Label("Import from Photos", systemImage: "photo.on.rectangle")
+                        }
+                        Button {
+                            showingFileImporter = true
+                        } label: {
+                            Label("Import from Files", systemImage: "folder")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .fontWeight(.semibold)
+                    }
+                    .disabled(isImporting)
+                }
+            }
+            .overlay {
+                if isImporting {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Importing video…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+            .photosPicker(
+                isPresented: $showingPhotoPicker,
+                selection: $pickedPhotoItem,
+                matching: .videos
+            )
+            .onChange(of: pickedPhotoItem) { newItem in
+                guard let newItem else { return }
+                pickedPhotoItem = nil
+                importFromPhotos(newItem)
+            }
+            .fileImporter(
+                isPresented: $showingFileImporter,
+                allowedContentTypes: [.mpeg4Movie, .quickTimeMovie]
+            ) { result in
+                importFromFiles(result)
+            }
+            .alert("Import Failed", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .onAppear {
+                library.reload()
+            }
+        }
+    }
+
+    private func sectionHeader(_ title: String, count: Int) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("\(count)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func grid(for items: [LocalWallpaper]) -> some View {
+        LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(items) { item in
+                Button {
+                    onSelect(item)
+                } label: {
+                    LocalWallpaperCard(
+                        wallpaper: item,
+                        isActive: library.activeWallpaperID == item.id
+                    )
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button {
+                        onSelect(item)
+                    } label: {
+                        Label("Preview & Set", systemImage: "play.fill")
+                    }
+                    ShareLink(item: item.url) {
+                        Label("Export Video", systemImage: "square.and.arrow.up")
+                    }
+                    if item.isDeletable {
+                        Button(role: .destructive) {
+                            library.delete(item)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func importFromPhotos(_ item: PhotosPickerItem) {
+        isImporting = true
+        Task {
+            defer { isImporting = false }
+            do {
+                guard let movie = try await item.loadTransferable(type: PickedMovieFile.self) else {
+                    throw NSError(domain: "DriftLibrary", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "Couldn’t read the selected video from Photos."
+                    ])
+                }
+                defer { try? FileManager.default.removeItem(at: movie.url) }
+                let saved = try await library.importVideo(from: movie.url, name: "Photo Video")
+                onSelect(saved)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func importFromFiles(_ result: Result<URL, Error>) {
+        isImporting = true
+        Task {
+            defer { isImporting = false }
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let saved = try await library.importVideo(from: url)
+                onSelect(saved)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct LocalWallpaperCard: View {
+    let wallpaper: LocalWallpaper
+    let isActive: Bool
+
+    @State private var thumbnail: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color(uiColor: .secondarySystemBackground)
+
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            } else {
+                Image(systemName: "film")
+                    .font(.title3)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.72)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(wallpaper.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if !wallpaper.sizeString.isEmpty {
+                    Text(wallpaper.sizeString)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                }
+            }
+            .padding(11)
+        }
+        .aspectRatio(9.0 / 16.0, contentMode: .fit)
+        .clipped()
+        .overlay(alignment: .topTrailing) {
+            if isActive {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+                    .padding(9)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(isActive ? Color.white.opacity(0.55) : Color.white.opacity(0.08), lineWidth: isActive ? 1.5 : 0.5)
+        )
+        .task(id: wallpaper.url) {
+            if let remoteThumb = wallpaper.remoteThumbURL,
+               let cached = await ThumbnailCache.shared.remoteThumbnail(for: remoteThumb) {
+                thumbnail = cached
+                return
+            }
+            thumbnail = await ThumbnailCache.shared.localVideoThumbnail(for: wallpaper.url)
+        }
+    }
+}
+
+// MARK: - Frame Catalogue Tab
+
+private struct CatalogueTabView: View {
+    @ObservedObject var catalogue: FrameCatalogueService
+    @ObservedObject var library: WallpaperLibraryStore
+    @ObservedObject var downloader: FrameDownloadManager
+    let onSelect: (FrameWallpaper) -> Void
+
+    @State private var searchText = ""
+    @State private var visibleLimit = 60
+    @State private var showingCreatorsSheet = false
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+    ]
+
+    private var filteredItems: [FrameWallpaper] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return catalogue.items }
+        return catalogue.items.filter { item in
+            item.name.localizedCaseInsensitiveContains(query) ||
+            (item.author?.localizedCaseInsensitiveContains(query) ?? false)
+        }
+    }
+
+    private var displayedItems: ArraySlice<FrameWallpaper> {
+        filteredItems.prefix(visibleLimit)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                categoryBar
+
+                Group {
+                    if (catalogue.isLoadingIndex || catalogue.isLoadingListing) && catalogue.items.isEmpty {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("Loading Frame catalogue…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let error = catalogue.errorMessage, catalogue.items.isEmpty {
+                        VStack(spacing: 14) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 32)
+                            Button("Try Again") {
+                                Task {
+                                    if let cat = catalogue.selectedCategory {
+                                        await catalogue.loadListing(for: cat, force: true)
+                                    } else {
+                                        await catalogue.loadIndex(force: true)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if filteredItems.isEmpty {
+                        VStack(spacing: 8) {
+                            Text("No matching wallpapers")
+                                .font(.subheadline.weight(.medium))
+                            Text("Try a different search or category.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            HStack {
+                                Text(catalogue.selectedCategory?.displayName ?? "Catalogue")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(filteredItems.count) videos")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .padding(.bottom, 6)
+
+                            LazyVGrid(columns: columns, spacing: 12) {
+                                ForEach(displayedItems) { item in
+                                    Button {
+                                        onSelect(item)
+                                    } label: {
+                                        CatalogueWallpaperCard(
+                                            item: item,
+                                            isSaved: library.savedWallpaper(forRemoteID: item.id) != nil,
+                                            downloadProgress: downloader.progressByID[item.id]
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onAppear {
+                                        if item.id == displayedItems.last?.id,
+                                           visibleLimit < filteredItems.count {
+                                            visibleLimit += 60
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 28)
+                        }
+                        .refreshable {
+                            if let cat = catalogue.selectedCategory {
+                                await catalogue.loadListing(for: cat, force: true)
+                            } else {
+                                await catalogue.loadIndex(force: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .background(Color(uiColor: .systemBackground))
+            .navigationTitle("Catalogue")
+            .navigationBarTitleDisplayMode(.large)
+            .searchable(text: $searchText, prompt: "Search Frame wallpapers")
+            .toolbar {
+                if !catalogue.creatorCategories.isEmpty {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            showingCreatorsSheet = true
+                        } label: {
+                            Label("Creators", systemImage: "person.2")
+                                .labelStyle(.titleAndIcon)
+                                .font(.subheadline)
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showingCreatorsSheet) {
+                CreatorPickerSheet(
+                    creators: catalogue.creatorCategories,
+                    selected: catalogue.selectedCategory
+                ) { chosen in
+                    showingCreatorsSheet = false
+                    visibleLimit = 60
+                    Task { await catalogue.selectCategory(chosen) }
+                }
+            }
+            .onChange(of: searchText) { _ in
+                visibleLimit = 60
+            }
+            .task {
+                await catalogue.loadIndexIfNeeded()
+            }
+        }
+    }
+
+    private var categoryBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if let current = catalogue.selectedCategory, !current.isFeatured {
+                    categoryPill(current, isSelected: true)
+                }
+                ForEach(catalogue.featuredCategories) { category in
+                    categoryPill(category, isSelected: catalogue.selectedCategory?.id == category.id)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(Color(uiColor: .systemBackground))
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.35)
+        }
+    }
+
+    private func categoryPill(_ category: FrameCategory, isSelected: Bool) -> some View {
+        Button {
+            visibleLimit = 60
+            Task { await catalogue.selectCategory(category) }
+        } label: {
+            Text(category.displayName)
+                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? .black : .primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    isSelected ? Color.white : Color(uiColor: .secondarySystemFill),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct CatalogueWallpaperCard: View {
+    let item: FrameWallpaper
+    let isSaved: Bool
+    let downloadProgress: Double?
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color(uiColor: .secondarySystemBackground)
+
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            } else {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .tint(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.76)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if !item.sizeString.isEmpty {
+                        Text(item.sizeString)
+                    }
+                    if let author = item.author {
+                        Text("·")
+                        Text(author)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+            }
+            .padding(11)
+        }
+        .aspectRatio(9.0 / 16.0, contentMode: .fit)
+        .clipped()
+        .overlay(alignment: .topTrailing) {
+            if let downloadProgress {
+                ZStack {
+                    Circle().fill(.black.opacity(0.6))
+                    Circle()
+                        .stroke(.white.opacity(0.25), lineWidth: 2)
+                        .padding(5)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(downloadProgress))
+                        .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(5)
+                }
+                .frame(width: 26, height: 26)
+                .padding(8)
+            } else if isSaved {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+                    .padding(9)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+        )
+        .task(id: item.imageURL) {
+            if let cached = ThumbnailCache.shared.cachedImage(forKey: item.imageURL.absoluteString) {
+                image = cached
+                return
+            }
+            image = await ThumbnailCache.shared.remoteThumbnail(for: item.imageURL)
+        }
+    }
+}
+
+private struct CreatorPickerSheet: View {
+    let creators: [FrameCategory]
+    let selected: FrameCategory?
+    let onSelect: (FrameCategory) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var filtered: [FrameCategory] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return creators }
+        return creators.filter { $0.displayName.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(filtered) { creator in
+                Button {
+                    onSelect(creator)
+                } label: {
+                    HStack {
+                        Text(creator.displayName)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if selected?.id == creator.id {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("Creators")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "Filter creators")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Full-Screen Preview & Apply Sheet
+
+private struct WallpaperPreviewSheet: View {
+    private enum ApplyPhase: Int {
         case idle = 0
         case kaslr = 1
         case exploit = 2
@@ -12,137 +720,410 @@ struct ContentView: View {
         case failed = 6
         case remote2 = 7
         case remote3 = 8
-    }
 
-    private let clips = ["Lagoon", "Ember", "Iris"]
-    @State private var phase: Phase = .idle
-    @State private var selected = "Lagoon"
-    @State private var logText = ""
+        var isRunning: Bool {
+            switch self {
+            case .kaslr, .exploit, .find, .remote, .remote2, .remote3: return true
+            case .idle, .done, .failed: return false
+            }
+        }
 
-    private var title: String {
-        switch phase {
-        case .idle: return "Set video wallpaper"
-        case .failed: return "failed — reboot and try again"
-        case .kaslr: return "defeating kASLR..."
-        case .exploit: return "running exploit..."
-        case .find: return "finding SpringBoard..."
-        case .remote: return "sending video to SpringBoard... (1/3)"
-        case .remote2: return "downloading into SpringBoard... (2/3)"
-        case .remote3: return "installing player layer... (3/3)"
-        case .done: return "done!"
+        var statusText: String {
+            switch self {
+            case .idle: return ""
+            case .kaslr: return "Defeating kASLR…"
+            case .exploit: return "Running exploit…"
+            case .find: return "Finding SpringBoard…"
+            case .remote: return "Transferring video (1/3)…"
+            case .remote2: return "Saving in SpringBoard (2/3)…"
+            case .remote3: return "Installing wallpaper (3/3)…"
+            case .done: return "Wallpaper installed"
+            case .failed: return "Failed — reboot and try again"
+            }
         }
     }
 
-    private var isEnabled: Bool {
-        phase == .idle || phase == .done || phase == .failed
+    let target: PreviewTarget
+    @ObservedObject var library: WallpaperLibraryStore
+    @ObservedObject var downloader: FrameDownloadManager
+    let onShowLogs: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var showClockOverlay = false
+    @State private var applyPhase: ApplyPhase = .idle
+    @State private var savedLocal: LocalWallpaper?
+    @State private var errorMessage: String?
+
+    private var effectiveLocal: LocalWallpaper? {
+        if let savedLocal { return savedLocal }
+        switch target {
+        case .local(let w): return w
+        case .remote(let f): return library.savedWallpaper(forRemoteID: f.id)
+        }
     }
 
-    private var isBlue: Bool {
-        phase == .idle || phase == .done
+    private var activeDownloadProgress: Double? {
+        guard case .remote(let f) = target else { return nil }
+        return downloader.progressByID[f.id]
+    }
+
+    private var shouldPlayPreview: Bool {
+        scenePhase == .active && !applyPhase.isRunning
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            Text("Drift × Terminus")
-                .font(.title2.bold())
-            Text("Experimental video wallpaper for iPhone18,3 / iOS 27.0.1")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Picker("Sample loop", selection: $selected) {
-                ForEach(clips, id: \.self) { name in
-                    Text(name).tag(name)
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if !applyPhase.isRunning {
+                LoopingVideoView(
+                    url: effectiveLocal?.url ?? target.streamURL,
+                    isPlaying: shouldPlayPreview
+                )
+                .ignoresSafeArea()
+            }
+
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [.black.opacity(0.55), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 120)
+
+                Spacer()
+
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.82)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 240)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            if showClockOverlay && !applyPhase.isRunning {
+                VStack(spacing: 4) {
+                    Text(Date(), format: .dateTime.weekday(.wide).month(.wide).day())
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(Date(), style: .time)
+                        .font(.system(size: 76, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .minimumScaleFactor(0.6)
+                    Spacer()
                 }
+                .padding(.top, 76)
+                .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+                .allowsHitTesting(false)
             }
-            .pickerStyle(.segmented)
-            .disabled(!isEnabled)
-            Button(action: run) {
-                Text(title)
-                    .foregroundColor(isBlue ? .blue : .primary)
+
+            VStack {
+                topBar
+                Spacer()
+                bottomControls
             }
-            .buttonStyle(.plain)
-            .disabled(!isEnabled)
-            Text("After installation, press Home. A reboot/restart removes the current test wallpaper.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            ScrollView {
-                Text(logText.isEmpty ? "No log yet." : logText)
-                    .font(.system(size: 9, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .frame(maxHeight: 260)
-            .padding(6)
-            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
-            if !logText.isEmpty {
-                ShareLink(item: logFileURL) {
-                    Label("Share Demo.log", systemImage: "square.and.arrow.up")
-                }
-                .font(.caption)
-            }
-            Spacer()
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
         }
-        .padding()
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-            if phase != .idle { loadLog() }
+        .statusBarHidden(showClockOverlay)
+        .interactiveDismissDisabled(applyPhase.isRunning || activeDownloadProgress != nil)
+        .alert("Error", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
         }
-        .navigationTitle("Drift")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            loadLog()
-            if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--clip=") }) {
-                let name = String(arg.dropFirst("--clip=".count))
-                if clips.contains(name) { selected = name }
-            }
-            if CommandLine.arguments.contains("--auto-run") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    run()
+            if CommandLine.arguments.contains("--auto-run"), let local = effectiveLocal {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    applyLocalWallpaper(local)
                 }
             }
         }
     }
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                if case .remote(let f) = target {
+                    downloader.cancel(f.id)
+                }
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .disabled(applyPhase.isRunning)
+
+            Spacer()
+
+            if !applyPhase.isRunning {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showClockOverlay.toggle()
+                    }
+                } label: {
+                    Image(systemName: showClockOverlay ? "clock.fill" : "clock")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("Toggle Lock Screen Preview")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(target.title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                if !target.subtitle.isEmpty {
+                    Text(target.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+            }
+
+            if applyPhase.isRunning {
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .tint(.white)
+                    Text(applyPhase.statusText)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else if applyPhase == .failed {
+                VStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(applyPhase.statusText)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                        Spacer()
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                onShowLogs()
+                            }
+                        } label: {
+                            Text("View Log")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        Button {
+                            dismiss()
+                        } label: {
+                            Text("Close")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(Color.white, in: Capsule())
+                                .foregroundStyle(.black)
+                        }
+                    }
+                }
+            } else if applyPhase == .done {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Wallpaper applied")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else if let progress = activeDownloadProgress {
+                VStack(spacing: 10) {
+                    ProgressView(value: progress)
+                        .tint(.white)
+                    HStack {
+                        Text("Downloading… \(Int(progress * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer()
+                        Button("Cancel") {
+                            if case .remote(let f) = target {
+                                downloader.cancel(f.id)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else if let local = effectiveLocal {
+                HStack(spacing: 10) {
+                    Button {
+                        applyLocalWallpaper(local)
+                    } label: {
+                        Text("Set Wallpaper")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 15)
+                            .background(Color.white, in: Capsule())
+                            .foregroundStyle(.black)
+                    }
+
+                    if local.isDeletable {
+                        Button {
+                            library.delete(local)
+                            dismiss()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 50, height: 50)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel("Delete Video")
+                    }
+                }
+            } else if case .remote(let remoteItem) = target {
+                HStack(spacing: 10) {
+                    Button {
+                        downloadAndApply(remoteItem, autoApply: true)
+                    } label: {
+                        Text("Download & Set")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 15)
+                            .background(Color.white, in: Capsule())
+                            .foregroundStyle(.black)
+                    }
+
+                    Button {
+                        downloadAndApply(remoteItem, autoApply: false)
+                    } label: {
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 50, height: 50)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("Save to Library")
+                }
+            }
+        }
+    }
+
+    private func downloadAndApply(_ item: FrameWallpaper, autoApply: Bool) {
+        Task {
+            do {
+                let tmpURL = try await downloader.download(item: item)
+                let saved = try await library.saveFromCatalogue(item, downloadedTempURL: tmpURL)
+                savedLocal = saved
+                if autoApply {
+                    applyLocalWallpaper(saved)
+                }
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                return
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func applyLocalWallpaper(_ wallpaper: LocalWallpaper) {
+        guard !applyPhase.isRunning else { return }
+
+        // Release cached thumbnails and catalogue memory before the KASLR memory squeeze.
+        FrameCatalogueService.shared.clearMemoryCaches()
+
+        applyPhase = .kaslr
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        RemoteCallRunVideo(wallpaper.url.path) { newPhase in
+            DispatchQueue.main.async {
+                guard let mapped = ApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
+                applyPhase = mapped
+                if mapped == .failed {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                } else if mapped == .done {
+                    library.activeWallpaperID = wallpaper.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                        UIApplication.shared.perform(NSSelectorFromString("suspend"))
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            exit(0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Diagnostic Log Sheet
+
+private struct LogViewerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var logText = ""
 
     private var logFileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Demo.log")
     }
 
-    private func loadLog() {
-        if let text = try? String(contentsOf: logFileURL, encoding: .utf8) {
-            logText = text.split(separator: "\n").suffix(50).joined(separator: "\n")
-        }
-    }
-
-    private func run() {
-        guard isEnabled else { return }
-        guard let url = Bundle.main.url(forResource: selected, withExtension: "mp4") else {
-            phase = .failed
-            return
-        }
-        phase = .kaslr
-        UIApplication.shared.isIdleTimerDisabled = true
-        RemoteCallRunVideo(url.path) { newPhase in
-            DispatchQueue.main.async {
-                if let mapped = Phase(rawValue: Int(newPhase.rawValue)) {
-                    phase = mapped
-                    loadLog()
-                    if mapped == .failed {
-                        UIApplication.shared.isIdleTimerDisabled = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { loadLog() }
-                    } else if mapped == .done {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                            UIApplication.shared.perform(
-                                NSSelectorFromString("suspend"))
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.5) {
-                                exit(0)
-                            }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(logText.isEmpty ? "No Demo.log entries yet." : logText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(14)
+            }
+            .background(Color(uiColor: .systemBackground))
+            .navigationTitle("Demo.log")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                if !logText.isEmpty {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        ShareLink(item: logFileURL) {
+                            Image(systemName: "square.and.arrow.up")
                         }
                     }
                 }
             }
+            .onAppear {
+                if let text = try? String(contentsOf: logFileURL, encoding: .utf8) {
+                    logText = text.split(separator: "\n").suffix(120).joined(separator: "\n")
+                }
+            }
         }
+        .preferredColorScheme(.dark)
     }
 }

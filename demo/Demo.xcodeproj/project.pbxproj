@@ -45,6 +45,8 @@
 		A10000000000000000000033 /* Iris.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000055 /* Iris.mp4 */; };
 		A10000000000000000000034 /* read_s10_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000056 /* read_s10_template.hwx */; };
 		A10000000000000000000035 /* zero_s10_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000057 /* zero_s10_template.hwx */; };
+		A10000000000000000000036 /* frame_catalogue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000058 /* frame_catalogue.swift */; };
+		A10000000000000000000037 /* wallpaper_models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000059 /* wallpaper_models.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -112,6 +114,8 @@
 		A20000000000000000000055 /* Iris.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = Iris.mp4; sourceTree = "<group>"; };
 		A20000000000000000000056 /* read_s10_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = read_s10_template.hwx; sourceTree = "<group>"; };
 		A20000000000000000000057 /* zero_s10_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = zero_s10_template.hwx; sourceTree = "<group>"; };
+		A20000000000000000000058 /* frame_catalogue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = frame_catalogue.swift; sourceTree = "<group>"; };
+		A20000000000000000000059 /* wallpaper_models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = wallpaper_models.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -153,6 +157,8 @@
 				A20000000000000000000037 /* bridging_header.h */,
 				A20000000000000000000038 /* demo_app.swift */,
 				A20000000000000000000039 /* content_view.swift */,
+				A20000000000000000000058 /* frame_catalogue.swift */,
+				A20000000000000000000059 /* wallpaper_models.swift */,
 				A20000000000000000000033 /* rc_compat.h */,
 				A20000000000000000000034 /* rc_compat.m */,
 				A20000000000000000000035 /* remotecall.h */,
@@ -364,6 +370,8 @@
 				A10000000000000000000028 /* duo_worker_io.m in Sources */,
 				A10000000000000000000023 /* demo_app.swift in Sources */,
 				A10000000000000000000024 /* content_view.swift in Sources */,
+				A10000000000000000000036 /* frame_catalogue.swift in Sources */,
+				A10000000000000000000037 /* wallpaper_models.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
