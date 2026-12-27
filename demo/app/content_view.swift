@@ -17,6 +17,7 @@ struct ContentView: View {
     private let clips = ["Lagoon", "Ember", "Iris"]
     @State private var phase: Phase = .idle
     @State private var selected = "Lagoon"
+    @State private var logText = ""
 
     private var title: String {
         switch phase {
@@ -66,12 +67,25 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            ScrollView {
+                Text(logText.isEmpty ? "No log yet." : logText)
+                    .font(.system(size: 9, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 220)
+            .padding(6)
+            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
             Spacer()
         }
         .padding()
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            if phase != .idle { loadLog() }
+        }
         .navigationTitle("Drift")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            loadLog()
             if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--clip=") }) {
                 let name = String(arg.dropFirst("--clip=".count))
                 if clips.contains(name) { selected = name }
@@ -81,6 +95,14 @@ struct ContentView: View {
                     run()
                 }
             }
+        }
+    }
+
+    private func loadLog() {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Demo.log")
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            logText = text.split(separator: "\n").suffix(14).joined(separator: "\n")
         }
     }
 
@@ -96,8 +118,10 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 if let mapped = Phase(rawValue: Int(newPhase.rawValue)) {
                     phase = mapped
+                    loadLog()
                     if mapped == .failed {
                         UIApplication.shared.isIdleTimerDisabled = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { loadLog() }
                     } else if mapped == .done {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                             UIApplication.shared.perform(
