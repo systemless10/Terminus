@@ -493,18 +493,30 @@ static BOOL RCRead32(uint64_t address, uint32_t *value,
     return RCRead(address, value, sizeof(*value), error, label);
 }
 
+static NSUInteger gRCDuoReadSessionDepth;
+
 static BOOL RCReadSessionBegin(NSError **error, NSString *label) {
+    if (gRCDuoReadSessionDepth > 0) {
+        gRCDuoReadSessionDepth++;
+        return YES;
+    }
     if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
         NSError *workerError = nil;
         if (RCDuoWorkerIOReadSessionBegin(gRCDuoWorkerIO,
-                                          &workerError)) return YES;
+                                          &workerError)) {
+            gRCDuoReadSessionDepth = 1;
+            return YES;
+        }
         if (error) *error = RCError(71, [NSString stringWithFormat:
             @"%@ worker read-session begin failed: %@", label,
             workerError.localizedDescription ?: @"unknown"]);
         return NO;
     }
     int status = krw_kread_bulk_session_begin();
-    if (status == KRWStatusOK) return YES;
+    if (status == KRWStatusOK) {
+        gRCDuoReadSessionDepth = 1;
+        return YES;
+    }
     if (error) *error = RCError(status, [NSString stringWithFormat:
         @"%@ read-session begin failed: %@", label,
         krw_last_error().length ? krw_last_error() : @"unknown error"]);
@@ -512,17 +524,27 @@ static BOOL RCReadSessionBegin(NSError **error, NSString *label) {
 }
 
 static BOOL RCReadSessionEnd(NSError **error, NSString *label) {
+    if (gRCDuoReadSessionDepth > 1) {
+        gRCDuoReadSessionDepth--;
+        return YES;
+    }
     if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
         NSError *workerError = nil;
         if (RCDuoWorkerIOReadSessionEnd(gRCDuoWorkerIO,
-                                        &workerError)) return YES;
+                                        &workerError)) {
+            gRCDuoReadSessionDepth = 0;
+            return YES;
+        }
         if (error) *error = RCError(71, [NSString stringWithFormat:
             @"%@ worker read-session end failed: %@", label,
             workerError.localizedDescription ?: @"unknown"]);
         return NO;
     }
     int status = krw_kread_bulk_session_end();
-    if (status == KRWStatusOK) return YES;
+    if (status == KRWStatusOK) {
+        gRCDuoReadSessionDepth = 0;
+        return YES;
+    }
     if (error) *error = RCError(status, [NSString stringWithFormat:
         @"%@ read-session end failed: %@", label,
         krw_last_error().length ? krw_last_error() : @"unknown error"]);
@@ -8906,7 +8928,7 @@ static BOOL RCDuoEnableNoPtrauthThreadState(
     return YES;
 }
 
-static BOOL RCDuoRunOverlay(
+static BOOL RCDuoRunOverlayInner(
     RCDuoPACSigner *signer, uint64_t targetThread,
     uint64_t targetOriginalOptions, mach_port_t exceptionPort,
     RCDuoExceptionMessage *pending, BOOL *pendingActive,
@@ -8998,6 +9020,7 @@ static BOOL RCDuoRunOverlay(
     RC_DUO_APPEND_NS(offsetCoverWindowClass, @"SBCoverSheetWindow");
     RC_DUO_APPEND_NS(offsetTimerSel, @"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
     RC_DUO_APPEND_NS(offsetPlaySel, @"play");
+    RC_DUO_APPEND_NS(offsetClassKey, @"class");
 #undef RC_DUO_APPEND_NS
     if (length > sizeof(table)) return NO;
 
@@ -9152,6 +9175,10 @@ static BOOL RCDuoRunOverlay(
             "setPreventsDisplaySleepDuringVideoPlayback:", 1, 0, 0, 0, 0,
             NULL, logger, error) ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, player,
+            "setAudiovisualBackgroundPlaybackPolicy:", 1, 3, 0, 0, 0, NULL,
+            logger, error) ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, looperClass,
             "playerLooperWithPlayer:templateItem:", 2, player, item, 0, 0,
             &looper, logger, error) || !looper ||
@@ -9169,7 +9196,7 @@ static BOOL RCDuoRunOverlay(
         return NO;
     }
 
-    uint64_t homeClass = 0, lockClass = 0, homeWindowClass = 0;
+    uint64_t homeClass = 0, lockClass = 0;
     arguments[0] = buffer + offsetHomeClass;
     (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
         exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
@@ -9178,88 +9205,115 @@ static BOOL RCDuoRunOverlay(
     (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
         exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
         NULL, 0, &lockClass, logger, error, @"objc_getClass(CSCoverSheetViewController)");
-    arguments[0] = buffer + offsetHomeWindowClass;
-    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
-        NULL, 0, &homeWindowClass, logger, error, @"objc_getClass(SBHomeScreenWindow)");
-    uint64_t coverWindowClass = 0;
-    arguments[0] = buffer + offsetCoverWindowClass;
-    (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-        exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
-        NULL, 0, &coverWindowClass, logger, error, @"objc_getClass(SBCoverSheetWindow)");
-    if (!homeClass && !homeWindowClass) {
+    if (!homeClass && !lockClass) {
         if (error) *error = RCError(176, @"Home Screen classes unavailable");
         return NO;
     }
 
-    uint64_t app = 0, windows = 0, windowCount = 0;
+    uint64_t app = 0, windows = 0, rootVCs = 0, rootVCClasses = 0;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, appClass,
             "sharedApplication", 0, 0, 0, 0, 0, &app, logger, error) || !app ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, app,
-            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows ||
+            "windows", 0, 0, 0, 0, 0, &windows, logger, error) || !windows) return NO;
+    /* Retain the windows array so pauses cannot release it. */
+    (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, objcMsgSend, windows,
+        "retain", 0, 0, 0, 0, 0, NULL, logger, error);
+    /* Build KVC key strings (rootViewController and class). */
+    uint64_t rootVCKeyString = 0, classKey = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetRootVC, 0, 0, 0,
+            &rootVCKeyString, logger, error) || !rootVCKeyString ||
         !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, windows,
-            "count", 0, 0, 0, 0, 0, &windowCount, logger, error)) return NO;
-    /* Retain the windows array so the scan pauses' autorelease pools cannot
-     * release it. */
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetClassKey, 0, 0, 0,
+            &classKey, logger, error) || !classKey) return NO;
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, windows,
-            "retain", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
-            runLoopMode, logger, error, @"scan-start-checkin")) return NO;
+            "valueForKey:", 1, rootVCKeyString, 0, 0, 0, &rootVCs, logger,
+            error) || !rootVCs) return NO;
+    uint64_t homeIndex = UINT64_MAX, lockIndex = UINT64_MAX;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, rootVCs,
+            "valueForKey:", 1, classKey, 0, 0, 0, &rootVCClasses, logger,
+            error) || !rootVCClasses) rootVCClasses = 0;
+    if (rootVCClasses) {
+        if (homeClass)
+            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                rootVCClasses, "indexOfObject:", 1, homeClass, 0, 0, 0,
+                &homeIndex, logger, error);
+        if (lockClass)
+            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend,
+                rootVCClasses, "indexOfObject:", 1, lockClass, 0, 0, 0,
+                &lockIndex, logger, error);
+    }
+    if (homeIndex >= 64) homeIndex = UINT64_MAX;
+    if (lockIndex >= 64) lockIndex = UINT64_MAX;
 
-    uint64_t foundWin = 0, foundVC = 0;
-    uint64_t foundLockWin = 0, foundLockVC = 0;
-    for (uint64_t index = 0; index < windowCount && index < 64; ++index) {
-        if (index && (index % 4) == 0) {
-            if (!RCDuoRemotePhasePause(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, 1, difftimeFn, runLoopFn, runLoopMode,
-                    logger, error, @"scan-checkin")) return NO;
-        }
-        uint64_t win = 0, rootVC = 0;
+    uint64_t foundWin = 0, foundVC = 0, foundLockWin = 0, foundLockVC = 0;
+    if (homeIndex != UINT64_MAX) {
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, windows,
+            "objectAtIndex:", 1, homeIndex, 0, 0, 0, &foundWin, logger, error);
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, rootVCs,
+            "objectAtIndex:", 1, homeIndex, 0, 0, 0, &foundVC, logger, error);
+    }
+    if (lockIndex != UINT64_MAX) {
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, windows,
+            "objectAtIndex:", 1, lockIndex, 0, 0, 0, &foundLockWin, logger,
+            error);
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, rootVCs,
+            "objectAtIndex:", 1, lockIndex, 0, 0, 0, &foundLockVC, logger,
+            error);
+    }
+    if (!foundWin || !foundLockWin) {
+        /* Fallback: locate the windows by window class if VC classes differed. */
+        uint64_t homeWindowClass = 0, coverWindowClass = 0;
+        arguments[0] = buffer + offsetHomeWindowClass;
+        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+            NULL, 0, &homeWindowClass, logger, error, @"objc_getClass(SBHomeScreenWindow)");
+        arguments[0] = buffer + offsetCoverWindowClass;
+        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+            NULL, 0, &coverWindowClass, logger, error, @"objc_getClass(SBCoverSheetWindow)");
+        uint64_t winClasses = 0;
         if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, windows,
-                "objectAtIndex:", 1, index, 0, 0, 0, &win, logger,
-                error) || !win) continue;
-        uint64_t isHomeWindow = 0, isCoverWindow = 0, isHomeVC = 0, isLockVC = 0;
-        if (homeWindowClass)
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, win, "isKindOfClass:", 1, homeWindowClass, 0, 0,
-                0, &isHomeWindow, logger, error);
-        if (coverWindowClass)
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, win, "isKindOfClass:", 1, coverWindowClass, 0, 0,
-                0, &isCoverWindow, logger, error);
-        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcMsgSend, win,
-            "rootViewController", 0, 0, 0, 0, 0, &rootVC, logger, error);
-        if (rootVC && homeClass)
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, rootVC, "isKindOfClass:", 1, homeClass, 0, 0,
-                0, &isHomeVC, logger, error);
-        if (rootVC && lockClass)
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, rootVC, "isKindOfClass:", 1, lockClass, 0, 0,
-                0, &isLockVC, logger, error);
-        if (!foundWin && (isHomeWindow || isHomeVC)) {
-            foundWin = win;
-            foundVC = rootVC;
+                "valueForKey:", 1, classKey, 0, 0, 0, &winClasses, logger,
+                error) || !winClasses) return NO;
+        if (homeWindowClass && !foundWin) {
+            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, winClasses,
+                "indexOfObject:", 1, homeWindowClass, 0, 0, 0, &homeIndex,
+                logger, error);
+            if (homeIndex < 64)
+                (void)RCDuoRemoteMessage(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending, pendingActive,
+                    objcMsgSend, windows, "objectAtIndex:", 1, homeIndex, 0, 0,
+                    0, &foundWin, logger, error);
         }
-        if (!foundLockWin && (isCoverWindow || isLockVC)) {
-            foundLockWin = win;
-            foundLockVC = rootVC;
+        if (coverWindowClass && !foundLockWin) {
+            (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, winClasses,
+                "indexOfObject:", 1, coverWindowClass, 0, 0, 0, &lockIndex,
+                logger, error);
+            if (lockIndex < 64)
+                (void)RCDuoRemoteMessage(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending, pendingActive,
+                    objcMsgSend, windows, "objectAtIndex:", 1, lockIndex, 0, 0,
+                    0, &foundLockWin, logger, error);
         }
-        if (foundWin && foundLockWin) break;
     }
-    if (!foundWin) {
+    if (!foundWin && !foundLockWin) {
         if (error) *error = RCError(177, @"Home Screen window not found");
         return NO;
     }
@@ -9370,7 +9424,7 @@ static BOOL RCDuoRunOverlay(
     if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcMsgSend, player,
             "play", 0, 0, 0, 0, 0, NULL, logger, error)) return NO;
-    arguments[0] = 1;
+    arguments[0] = 2;
     arguments[1] = 0;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, difftimeFn, arguments, 2,
@@ -9382,10 +9436,35 @@ static BOOL RCDuoRunOverlay(
         NULL, 0, &keepAliveTimer, logger, error, @"play-timer");
 
     RCLog(logger,
-        @"RC DUO CALL drift_video=PASS home=0x%016llx lock=0x%016llx targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx path=%@ restore=outer-run-loop",
-        foundWin, foundLockWin, (unsigned long)targetCount, lastLayer, player,
-        keepAliveTimer, remotePath);
+        @"RC DUO CALL drift_video=PASS home=0x%016llx lock=0x%016llx homeIndex=%lld lockIndex=%lld targets=%lu layer=0x%016llx player=0x%016llx timer=0x%016llx path=%@ restore=outer-run-loop",
+        foundWin, foundLockWin,
+        (long long)(homeIndex == UINT64_MAX ? -1 : (int64_t)homeIndex),
+        (long long)(lockIndex == UINT64_MAX ? -1 : (int64_t)lockIndex),
+        (unsigned long)targetCount, lastLayer, player, keepAliveTimer,
+        remotePath);
     return YES;
+}
+
+static BOOL RCDuoRunOverlay(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
+    NSError *sessionError = nil;
+    if (!RCReadSessionBegin(&sessionError, @"overlay-observed-writes")) {
+        if (error) *error = sessionError;
+        return NO;
+    }
+    BOOL ok = RCDuoRunOverlayInner(signer, targetThread, targetOriginalOptions,
+        exceptionPort, pending, pendingActive, progress, logger, error);
+    NSError *endError = nil;
+    if (!RCReadSessionEnd(&endError, @"overlay-observed-writes")) {
+        RCLog(logger, @"RC DUO OVERLAY read-session end failed: %@",
+            endError.localizedDescription ?: @"unknown");
+        if (ok && error && !*error) *error = endError;
+        ok = NO;
+    }
+    return ok;
 }
 
 static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
