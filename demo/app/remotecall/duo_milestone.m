@@ -9086,6 +9086,12 @@ static BOOL RCDuoRunOverlayInner(
         @"SBCoverSheetWillPresentNotification");
     RC_DUO_APPEND_NS(offsetNotifCoverSheetDidDismiss,
         @"SBCoverSheetDidDismissNotification");
+    RC_DUO_APPEND_NS(offsetLayerNameKey, @"name");
+    RC_DUO_APPEND_NS(offsetLayerMarker, @"DriftVideoLayer");
+    RC_DUO_APPEND_NS(offsetSublayersKey, @"sublayers");
+    RC_DUO_APPEND_NS(offsetRemoveObserverSel, @"removeObserver:");
+    RC_DUO_APPEND_NS(offsetLayerPlayerSel, @"player");
+    RC_DUO_APPEND_NS(offsetRemoveFromSuperlayerSel, @"removeFromSuperlayer");
     size_t offsetWidgetURL = length;
     if (hasWidget) {
         NSData *dw_ = [widgetURL dataUsingEncoding:NSUTF8StringEncoding];
@@ -9394,6 +9400,122 @@ static BOOL RCDuoRunOverlayInner(
             targetViews[0], "valueForKey:", 1, boundsKey3, 0, 0, 0,
             &homeBoundsValue, logger, error) || !homeBoundsValue) return NO;
 
+    /* Pause/resume selectors plus notification center for observers and old
+     * layer cleanup.  All new selectors are registered inside SpringBoard. */
+    uint64_t playSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetPlaySel, logger, error,
+        @"sel_registerName(play)");
+    uint64_t pauseSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetPauseSel, logger, error,
+        @"sel_registerName(pause)");
+    uint64_t defaultCenterSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetDefaultCenterSel, logger,
+        error, @"sel_registerName(defaultCenter)");
+    uint64_t addObserverSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetAddObserverSel, logger,
+        error, @"sel_registerName(addObserver:selector:name:object:)");
+    uint64_t removeObserverSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetRemoveObserverSel, logger,
+        error, @"sel_registerName(removeObserver:)");
+    uint64_t layerPlayerSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetLayerPlayerSel, logger,
+        error, @"sel_registerName(player)");
+    uint64_t removeSublayerSel = RCDuoRemoteSelectorAtOffset(
+        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+        pendingActive, selRegisterFn, buffer, offsetRemoveFromSuperlayerSel,
+        logger, error, @"sel_registerName(removeFromSuperlayer)");
+    uint64_t notificationCenterClass = RCDuoClass(signer, "NSNotificationCenter");
+    if (!playSel || !pauseSel || !defaultCenterSel || !addObserverSel ||
+        !removeObserverSel || !layerPlayerSel || !removeSublayerSel ||
+        !notificationCenterClass) {
+        if (error) *error = RCError(185,
+            @"NotificationCenter/layer selectors were unavailable");
+        return NO;
+    }
+    uint64_t notificationCenter = 0;
+    if (!RCDuoRemoteMessageSelector(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            objcMsgSend, notificationCenterClass, defaultCenterSel, 0, 0, 0,
+            0, 0, &notificationCenter, logger, error,
+            @"objc:defaultCenter") || !notificationCenter) {
+        if (error) *error = RCError(186,
+            @"Could not get SpringBoard notification center");
+        return NO;
+    }
+
+    /* Re-apply support: remove any previous Drift AVPlayerLayer (tagged by
+     * layer.name) so same-boot re-applying swaps the video cleanly. */
+    uint64_t markerString = 0, nameKeyString = 0, sublayersKeyString = 0;
+    if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetLayerMarker, 0, 0, 0,
+            &markerString, logger, error) || !markerString ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetLayerNameKey, 0, 0, 0,
+            &nameKeyString, logger, error) || !nameKeyString ||
+        !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetSublayersKey, 0, 0, 0,
+            &sublayersKeyString, logger, error) || !sublayersKeyString) return NO;
+    uint64_t removedLayers = 0;
+    for (unsigned cleanupIter = 0; cleanupIter < 4; ++cleanupIter) {
+        uint64_t sublayers = 0, sublayerNames = 0, oldLayerIndex = UINT64_MAX;
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, foundLayer,
+            "valueForKey:", 1, sublayersKeyString, 0, 0, 0, &sublayers,
+            logger, error);
+        if (!sublayers ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, sublayers,
+                "valueForKey:", 1, nameKeyString, 0, 0, 0, &sublayerNames,
+                logger, error) || !sublayerNames) break;
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, sublayerNames,
+            "indexOfObject:", 1, markerString, 0, 0, 0, &oldLayerIndex,
+            logger, error);
+        if (oldLayerIndex >= 64) break;
+        uint64_t oldLayer = 0;
+        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, sublayers,
+                "objectAtIndex:", 1, oldLayerIndex, 0, 0, 0, &oldLayer,
+                logger, error) || !oldLayer) break;
+        uint64_t oldPlayer = 0;
+        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            objcMsgSend, oldLayer, layerPlayerSel, 0, 0, 0, 0, 0,
+            &oldPlayer, logger, error, @"objc:player");
+        if (oldPlayer) {
+            (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, oldPlayer, pauseSel, 0, 0, 0, 0, 0, NULL, logger,
+                error, @"objc:pause-old");
+            (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, notificationCenter, removeObserverSel, 1,
+                oldPlayer, 0, 0, 0, NULL, logger, error,
+                @"objc:removeObserver-old");
+        }
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, oldLayer,
+            "setPlayer:", 1, 0, 0, 0, 0, NULL, logger, error);
+        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            objcMsgSend, oldLayer, removeSublayerSel, 0, 0, 0, 0, 0, NULL,
+            logger, error, @"objc:removeFromSuperlayer");
+        removedLayers++;
+    }
+    if (removedLayers) {
+        RCLog(logger, @"RC DUO CALL old_wallpaper_layers_removed=%llu",
+            (unsigned long long)removedLayers);
+    }
+
     uint64_t lastLayer = 0;
     for (NSUInteger ti = 0; ti < targetCount; ++ti) {
         uint64_t layer = 0;
@@ -9404,6 +9526,10 @@ static BOOL RCDuoRunOverlayInner(
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, layer,
                 "init", 0, 0, 0, 0, 0, &layer, logger, error) || !layer ||
+            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, layer,
+                "setValue:forKey:", 2, markerString, nameKeyString, 0, 0, NULL,
+                logger, error) ||
             !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, objcMsgSend, layer,
                 "setPlayer:", 1, player, 0, 0, 0, NULL, logger, error) ||
@@ -9423,43 +9549,6 @@ static BOOL RCDuoRunOverlayInner(
     }
     if (!lastLayer) return NO;
 
-    /* Pause when the Home Screen is covered (app launch, Lock Screen, Cover
-     * Sheet) and resume when it is key/visible again.  Using selector-based
-     * NSNotificationCenter observers requires no timer polling and no injected
-     * code; AVPlayer's play/pause methods ignore the extra notification arg. */
-    uint64_t playSel = RCDuoRemoteSelectorAtOffset(
-        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
-        pendingActive, selRegisterFn, buffer, offsetPlaySel, logger, error,
-        @"sel_registerName(play)");
-    uint64_t pauseSel = RCDuoRemoteSelectorAtOffset(
-        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
-        pendingActive, selRegisterFn, buffer, offsetPauseSel, logger, error,
-        @"sel_registerName(pause)");
-    uint64_t defaultCenterSel = RCDuoRemoteSelectorAtOffset(
-        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
-        pendingActive, selRegisterFn, buffer, offsetDefaultCenterSel, logger,
-        error, @"sel_registerName(defaultCenter)");
-    uint64_t addObserverSel = RCDuoRemoteSelectorAtOffset(
-        signer, targetThread, targetOriginalOptions, exceptionPort, pending,
-        pendingActive, selRegisterFn, buffer, offsetAddObserverSel, logger,
-        error, @"sel_registerName(addObserver:selector:name:object:)");
-    uint64_t notificationCenterClass = RCDuoClass(signer, "NSNotificationCenter");
-    if (!playSel || !pauseSel || !defaultCenterSel || !addObserverSel ||
-        !notificationCenterClass) {
-        if (error) *error = RCError(185,
-            @"NotificationCenter selectors/classes were unavailable");
-        return NO;
-    }
-    uint64_t notificationCenter = 0;
-    if (!RCDuoRemoteMessageSelector(signer, targetThread,
-            targetOriginalOptions, exceptionPort, pending, pendingActive,
-            objcMsgSend, notificationCenterClass, defaultCenterSel, 0, 0, 0,
-            0, 0, &notificationCenter, logger, error,
-            @"objc:defaultCenter") || !notificationCenter) {
-        if (error) *error = RCError(186,
-            @"Could not get SpringBoard notification center");
-        return NO;
-    }
     typedef struct {
         size_t offset;
         uint64_t selector;
