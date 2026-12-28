@@ -253,8 +253,9 @@ static BOOL StartDriftVideoServer(NSString *path, NSString *widgetPath,
     return YES;
 }
 
-void RemoteCallRunBackdrop(NSString *videoPath, NSString *widgetPath,
-                          void (^phase)(DemoPhase))
+void RemoteCallRunSetup(NSString *videoPath, NSString *widgetPath,
+                        BOOL hideDockPill, BOOL widgetsAboveIcons,
+                        void (^phase)(DemoPhase))
 {
     void (^report)(DemoPhase) = [phase copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -282,14 +283,22 @@ void RemoteCallRunBackdrop(NSString *videoPath, NSString *widgetPath,
         } else {
             unsetenv("DRIFT_WIDGET_URL");
         }
+        setenv("DRIFT_HIDE_DOCK_PILL", hideDockPill ? "1" : "0", 1);
+        setenv("DRIFT_WIDGET_ABOVE_ICONS", widgetsAboveIcons ? "1" : "0", 1);
         RunRemoteCallFlow(report);
         StopDriftVideoServer();
     });
 }
 
+void RemoteCallRunBackdrop(NSString *videoPath, NSString *widgetPath,
+                          void (^phase)(DemoPhase))
+{
+    RemoteCallRunSetup(videoPath, widgetPath, NO, NO, phase);
+}
+
 void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase))
 {
-    RemoteCallRunBackdrop(videoPath, nil, phase);
+    RemoteCallRunSetup(videoPath, nil, NO, NO, phase);
 }
 
 NSData *DriftGunzipData(NSData *data)

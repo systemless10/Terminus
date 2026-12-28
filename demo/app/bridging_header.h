@@ -31,5 +31,11 @@ void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase phase));
 void RemoteCallRunBackdrop(NSString *videoPath, NSString *widgetPath,
                            void (^phase)(DemoPhase phase));
 
+/// Runs Terminus with full Home Screen setup options: local video, optional HTML
+/// widget overlay, dock pill hide toggle, and widget z-order.
+void RemoteCallRunSetup(NSString *videoPath, NSString *widgetPath,
+                        BOOL hideDockPill, BOOL widgetsAboveIcons,
+                        void (^phase)(DemoPhase phase));
+
 /// Decompresses a gzip-formatted NSData payload (used by the Frame catalogue API).
 NSData *DriftGunzipData(NSData *data);

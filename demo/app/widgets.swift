@@ -229,8 +229,8 @@ final class WidgetStore: ObservableObject {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
         <style>
-        html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;overflow:hidden;-webkit-user-select:none;user-select:none;}
-        iframe{border:0;background:transparent;}
+        html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;background-color:transparent!important;color-scheme:dark;overflow:hidden;-webkit-user-select:none;user-select:none;}
+        iframe{border:0;background:transparent!important;background-color:transparent!important;}
         </style>
         </head>
         <body>
@@ -604,6 +604,8 @@ struct WidgetPreviewWebView: UIViewRepresentable {
 enum BackdropApplier {
     static func apply(wallpaper: LocalWallpaper,
                       includeWidgets: Bool,
+                      hideDockPill: Bool = UserDefaults.standard.bool(forKey: "drift_hide_dock_pill"),
+                      widgetsAboveIcons: Bool = UserDefaults.standard.bool(forKey: "drift_widgets_above_icons"),
                       onPhase: @escaping (DemoPhase) -> Void) {
         FrameCatalogueService.shared.clearMemoryCaches()
         var widgetPath = ""
@@ -617,7 +619,7 @@ enum BackdropApplier {
                 }
             }
         }
-        RemoteCallRunBackdrop(wallpaper.url.path, widgetPath) { phase in
+        RemoteCallRunSetup(wallpaper.playbackURL.path, widgetPath, hideDockPill, widgetsAboveIcons) { phase in
             onPhase(phase)
         }
     }
@@ -635,10 +637,16 @@ private enum WidgetApplyPhase: Int {
     case failed = 6
     case remote2 = 7
     case remote3 = 8
+    case findBridge = 9
+    case findAttach = 10
+    case findVerify = 11
+    case findSession = 12
 
     var isRunning: Bool {
         switch self {
-        case .kaslr, .exploit, .find, .remote, .remote2, .remote3: return true
+        case .kaslr, .exploit, .find, .findBridge, .findAttach,
+             .findVerify, .findSession, .remote, .remote2, .remote3:
+            return true
         case .idle, .done, .failed: return false
         }
     }
@@ -647,12 +655,16 @@ private enum WidgetApplyPhase: Int {
         switch self {
         case .idle: return ""
         case .kaslr: return "Defeating kASLR…"
-        case .exploit: return "Running exploit…"
-        case .find: return "Finding SpringBoard…"
-        case .remote: return "Transferring video + widgets (1/3)…"
+        case .exploit: return "Running kernel exploit…"
+        case .find: return "Locating SpringBoard…"
+        case .findBridge: return "Preparing kernel bridge…"
+        case .findAttach: return "Attaching to SpringBoard…"
+        case .findVerify: return "Verifying SpringBoard access…"
+        case .findSession: return "Opening fast transfer session…"
+        case .remote: return "Transferring setup (1/3)…"
         case .remote2: return "Saving in SpringBoard (2/3)…"
-        case .remote3: return "Installing wallpaper + widgets (3/3)…"
-        case .done: return "Wallpaper + widgets applied"
+        case .remote3: return "Installing overlay (3/3)…"
+        case .done: return "Home Screen setup applied"
         case .failed: return "Failed — reboot and try again"
         }
     }
@@ -668,6 +680,8 @@ struct WidgetsTabView: View {
     @State private var isImporting = false
     @State private var errorMessage: String?
     @State private var applyPhase: WidgetApplyPhase = .idle
+    @AppStorage("drift_hide_dock_pill") private var hideDockPill = false
+    @AppStorage("drift_widgets_above_icons") private var widgetsAboveIcons = false
 
     private var previewWallpaper: LocalWallpaper? {
         if let active = library.wallpapers.first(where: { $0.id == library.activeWallpaperID }) {
@@ -681,6 +695,7 @@ struct WidgetsTabView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     previewSection
+                    optionsSection
                     if applyPhase == .failed {
                         failedSection
                     } else {
@@ -731,11 +746,17 @@ struct WidgetsTabView: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             }
-            .fileImporter(
-                isPresented: $showingFileImporter,
-                allowedContentTypes: [.html, .zip]
-            ) { result in
-                importWidget(result)
+            .sheet(isPresented: $showingFileImporter) {
+                WidgetDocumentPicker(
+                    onPick: { url in
+                        showingFileImporter = false
+                        importWidgetURL(url)
+                    },
+                    onCancel: {
+                        showingFileImporter = false
+                    }
+                )
+                .ignoresSafeArea()
             }
             .alert("Widget Error", isPresented: Binding(
                 get: { errorMessage != nil },
@@ -746,7 +767,7 @@ struct WidgetsTabView: View {
                 Text(errorMessage ?? "")
             }
             .sheet(item: $editingWidget) { widget in
-                WidgetLayoutEditorSheet(store: store, widgetID: widget.id)
+                WidgetLayoutEditorSheet(store: store, widgetID: widget.id, wallpaper: previewWallpaper)
             }
             .onAppear {
                 library.reload()
@@ -785,7 +806,7 @@ struct WidgetsTabView: View {
                         }
                     } else {
                         if let wallpaper = previewWallpaper {
-                            LoopingVideoView(url: wallpaper.url, isPlaying: true)
+                            LoopingVideoView(url: wallpaper.playbackURL, isPlaying: true)
                         }
                         if !store.enabledWidgets.isEmpty {
                             WidgetPreviewWebView(html: store.combinedHTML(for: store.enabledWidgets))
@@ -852,9 +873,44 @@ struct WidgetsTabView: View {
         }
     }
 
+    private var optionsSection: some View {
+        VStack(spacing: 0) {
+            Toggle(isOn: $hideDockPill) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hide Dock Pill")
+                        .font(.subheadline.weight(.medium))
+                    Text("Hides the dock glass backdrop on Home Screen")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            Divider().padding(.leading, 14)
+
+            Toggle(isOn: $widgetsAboveIcons) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Widgets Above Icons")
+                        .font(.subheadline.weight(.medium))
+                    Text(widgetsAboveIcons
+                         ? "Renders widget overlay in front of app icons"
+                         : "Renders between video wallpaper and app icons")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+        }
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
     private var applyButtonTitle: String {
         let count = store.enabledWidgets.count
-        if count == 0 { return "Apply Current Wallpaper" }
+        if count == 0 {
+            return hideDockPill ? "Apply Wallpaper (Hide Dock Pill)" : "Apply Home Screen Setup"
+        }
         return "Apply Wallpaper + \(count) Widget\(count == 1 ? "" : "s")"
     }
 
@@ -1008,20 +1064,26 @@ struct WidgetsTabView: View {
         }
     }
 
-    private func importWidget(_ result: Result<URL, Error>) {
+    private func importWidgetURL(_ url: URL) {
         isImporting = true
         Task { @MainActor in
             defer { isImporting = false }
             do {
-                let url = try result.get()
                 let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                defer {
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+                    if url.standardizedFileURL.path.hasPrefix(tmpPath) {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
                 let imported: HTMLWidget
                 if url.pathExtension.lowercased() == "zip" {
                     imported = try store.importZipFile(from: url)
                 } else {
                     imported = try store.importHTMLFile(from: url)
                 }
+                try? await Task.sleep(nanoseconds: 250_000_000)
                 editingWidget = imported
             } catch {
                 errorMessage = error.localizedDescription
@@ -1036,7 +1098,9 @@ struct WidgetsTabView: View {
 
         BackdropApplier.apply(
             wallpaper: wallpaper,
-            includeWidgets: !store.enabledWidgets.isEmpty
+            includeWidgets: !store.enabledWidgets.isEmpty,
+            hideDockPill: hideDockPill,
+            widgetsAboveIcons: widgetsAboveIcons
         ) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = WidgetApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
@@ -1057,15 +1121,62 @@ struct WidgetsTabView: View {
     }
 }
 
+private struct WidgetDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType] = [.html, .zip, .data, .item]
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                onPick(url)
+            } else {
+                onCancel()
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
+
 // MARK: - Widget Layout Editor
 
 private struct WidgetLayoutEditorSheet: View {
     @ObservedObject var store: WidgetStore
     let widgetID: String
+    let wallpaper: LocalWallpaper?
 
     @Environment(\.dismiss) private var dismiss
     @State private var nameDraft = ""
     @State private var nameInitialized = false
+    @State private var dragStartOrigin: CGPoint?
+
+    private let previewWidth: CGFloat = 210
+    private let previewHeight: CGFloat = 374
 
     private var widget: HTMLWidget? {
         store.widgets.first(where: { $0.id == widgetID })
@@ -1082,16 +1193,40 @@ private struct WidgetLayoutEditorSheet: View {
                 VStack(spacing: 20) {
                     ZStack {
                         Color.black
+                        if let wallpaper {
+                            LoopingVideoView(url: wallpaper.playbackURL, isPlaying: true)
+                        }
                         if !previewHTML.isEmpty {
                             WidgetPreviewWebView(html: previewHTML)
                         }
                     }
-                    .frame(width: 210, height: 374)
+                    .frame(width: previewWidth, height: previewHeight)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { value in
+                                guard let widget else { return }
+                                if dragStartOrigin == nil {
+                                    dragStartOrigin = CGPoint(x: widget.x, y: widget.y)
+                                }
+                                if let start = dragStartOrigin {
+                                    let nx = start.x + Double(value.translation.width / previewWidth)
+                                    let ny = start.y + Double(value.translation.height / previewHeight)
+                                    store.updateLayout(id: widgetID, x: nx, y: ny)
+                                }
+                            }
+                            .onEnded { _ in
+                                dragStartOrigin = nil
+                            }
+                    )
                     .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 26, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
                     )
+                    Text("Drag preview to move widget")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
 
                     if let widget {
                         VStack(alignment: .leading, spacing: 14) {

@@ -10,6 +10,7 @@ struct ContentView: View {
     @StateObject private var library = WallpaperLibraryStore.shared
     @StateObject private var catalogue = FrameCatalogueService.shared
     @StateObject private var downloader = FrameDownloadManager.shared
+    @StateObject private var widgets = WidgetStore.shared
 
     @State private var selectedTab = 0
     @State private var activePreview: PreviewTarget?
@@ -43,6 +44,16 @@ struct ContentView: View {
                 Label("Catalogue", systemImage: "square.grid.2x2")
             }
             .tag(1)
+
+            WidgetsTabView(
+                store: widgets,
+                library: library,
+                onShowLogs: { showingLogSheet = true }
+            )
+            .tabItem {
+                Label("Widgets", systemImage: "square.on.square")
+            }
+            .tag(2)
         }
         .tint(.white)
         .fullScreenCover(item: $activePreview) { target in
@@ -867,6 +878,8 @@ private struct WallpaperPreviewSheet: View {
     @State private var selectedFrameRate = 0
     @State private var sourceFrameRate: Double = 0
     @State private var sourceRequiresHEVC = false
+    @AppStorage("drift_hide_dock_pill") private var hideDockPill = false
+    @AppStorage("drift_widgets_above_icons") private var widgetsAboveIcons = false
 
     private var effectiveLocal: LocalWallpaper? {
         if let savedLocal { return savedLocal }
@@ -1058,6 +1071,23 @@ private struct WallpaperPreviewSheet: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+
+            if applyPhase == .idle && !isOptimizing && effectiveLocal != nil {
+                Toggle(isOn: $hideDockPill) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Hide Dock Pill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                        Text("Hides the dock glass backdrop on Home Screen")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                .tint(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
 
@@ -1331,7 +1361,12 @@ private struct WallpaperPreviewSheet: View {
         applyPhase = .kaslr
         UIApplication.shared.isIdleTimerDisabled = true
 
-        RemoteCallRunVideo(wallpaper.playbackURL.path) { newPhase in
+        BackdropApplier.apply(
+            wallpaper: wallpaper,
+            includeWidgets: !WidgetStore.shared.enabledWidgets.isEmpty,
+            hideDockPill: hideDockPill,
+            widgetsAboveIcons: widgetsAboveIcons
+        ) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = ApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
                 if mapped != applyPhase {
