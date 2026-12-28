@@ -59,6 +59,17 @@ struct ContentView: View {
         .onAppear {
             handleLaunchArguments()
         }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            Task { @MainActor in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let saved = try? await library.importVideo(from: url) {
+                    selectedTab = 0
+                    activePreview = .local(saved)
+                }
+            }
+        }
     }
 
     private func handleLaunchArguments() {
@@ -186,7 +197,7 @@ private struct LibraryTabView: View {
                 if isImporting {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("Importing & optimizing video…")
+                        Text("Importing video…")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -206,11 +217,17 @@ private struct LibraryTabView: View {
                 pickedPhotoItem = nil
                 importFromPhotos(newItem)
             }
-            .fileImporter(
-                isPresented: $showingFileImporter,
-                allowedContentTypes: [.mpeg4Movie, .quickTimeMovie]
-            ) { result in
-                importFromFiles(result)
+            .sheet(isPresented: $showingFileImporter) {
+                VideoDocumentPicker(
+                    onPick: { url in
+                        showingFileImporter = false
+                        importFromFileURL(url)
+                    },
+                    onCancel: {
+                        showingFileImporter = false
+                    }
+                )
+                .ignoresSafeArea()
             }
             .alert("Import Failed", isPresented: Binding(
                 get: { errorMessage != nil },
@@ -290,19 +307,69 @@ private struct LibraryTabView: View {
         }
     }
 
-    private func importFromFiles(_ result: Result<URL, Error>) {
+    private func importFromFileURL(_ url: URL) {
         isImporting = true
         Task {
             defer { isImporting = false }
             do {
-                let url = try result.get()
                 let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                defer {
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+                    if url.standardizedFileURL.path.hasPrefix(tmpPath) {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
                 let saved = try await library.importVideo(from: url)
+                try? await Task.sleep(nanoseconds: 250_000_000)
                 onSelect(saved)
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct VideoDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType] = [
+            .movie, .video, .mpeg4Movie, .quickTimeMovie, .audiovisualContent, .data, .item
+        ]
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                onPick(url)
+            } else {
+                onCancel()
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
         }
     }
 }
