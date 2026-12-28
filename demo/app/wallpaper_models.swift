@@ -112,7 +112,11 @@ final class WallpaperLibraryStore: ObservableObject {
         ) {
             for file in files {
                 let ext = file.pathExtension.lowercased()
-                guard (ext == "mp4" || ext == "mov"), !knownFilenames.contains(file.lastPathComponent) else {
+                let stem = file.deletingPathExtension().lastPathComponent
+                guard (ext == "mp4" || ext == "mov"),
+                      !stem.hasSuffix(".opt"),
+                      !stem.hasSuffix(".opt2"),
+                      !knownFilenames.contains(file.lastPathComponent) else {
                     continue
                 }
                 let sizeBytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -187,6 +191,7 @@ final class WallpaperLibraryStore: ObservableObject {
     func delete(_ wallpaper: LocalWallpaper) {
         guard wallpaper.isDeletable else { return }
         try? FileManager.default.removeItem(at: wallpaper.url)
+        try? FileManager.default.removeItem(at: wallpaper.optimizedURL)
         records.removeAll { $0.filename == wallpaper.url.lastPathComponent }
         saveManifest()
         if activeWallpaperID == wallpaper.id {
@@ -366,11 +371,23 @@ struct VideoSourceInfo: Sendable {
     let frameRate: Double
     let width: CGFloat
     let height: CGFloat
+    let isH264: Bool
+    let avcLevel: Int
 
     var maxDimension: CGFloat { max(width, height) }
+    var pixelCount: CGFloat { width * height }
 
-    /// Frame rates the user can choose for this source. The source's own FPS
-    /// is always available and keeps the original untouched file.
+    /// True when the clip exceeds iOS hardware H.264 decode limits (Level > 5.2
+    /// or 4K H.264 > 60 fps) or is 4K+ oversized so native-resolution HEVC is
+    /// needed for smooth preview and Home Screen compositing even at source FPS.
+    var requiresHEVCOptimization: Bool {
+        if isH264 && (avcLevel > 52 || (maxDimension >= 2160 && frameRate > 65)) {
+            return true
+        }
+        return maxDimension >= 3000 || pixelCount > 4_500_000
+    }
+
+    /// Frame rates the user can choose for this source.
     var availableFrameRates: [Int] {
         var rates: [Int] = []
         let source = max(1, min(120, Int(frameRate.rounded())))
@@ -404,18 +421,38 @@ actor VideoOptimizer {
            minDur.isValid, minDur.seconds > 0 {
             rawFPS = 1.0 / minDur.seconds
         }
+        let descriptions = (try? await track.load(.formatDescriptions)) ?? []
+        var isH264 = false
+        var avcLevel = 0
+        if let desc = descriptions.first {
+            let subType = CMFormatDescriptionGetMediaSubType(desc)
+            if subType == kCMVideoCodecType_H264 {
+                isH264 = true
+                if let ext = CMFormatDescriptionGetExtensions(desc) as? [String: Any],
+                   let atoms = ext[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any],
+                   let avcC = atoms["avcC"] as? Data,
+                   avcC.count >= 4 {
+                    avcLevel = Int(avcC[3])
+                }
+            }
+        }
         let display = CGRect(origin: .zero, size: natural).applying(transform)
         let width = abs(display.width), height = abs(display.height)
         guard width > 0, height > 0 else { return nil }
         return VideoSourceInfo(
             frameRate: rawFPS > 0 ? rawFPS : 30,
             width: width,
-            height: height
+            height: height,
+            isH264: isH264,
+            avcLevel: avcLevel
         )
     }
 
-    /// Only transcode when the user explicitly picked a lower frame rate.
+    /// Transcode when the user picked a lower frame rate, or when the source
+    /// exceeds iOS hardware H.264 decode limits / is 4K+ oversized (preserving
+    /// the chosen frame rate, including 120 fps, in native-resolution HEVC).
     nonisolated static func needsTranscode(_ info: VideoSourceInfo, targetFPS: Int) -> Bool {
+        if info.requiresHEVCOptimization { return true }
         return Double(targetFPS) < info.frameRate - 0.5
     }
 
@@ -553,7 +590,7 @@ actor VideoOptimizer {
         // High-quality HEVC bitrate (~0.15 bits per pixel per second; ~28 Mbps
         // at 1206x2622@60) instead of Apple's low-bitrate export preset.
         let pixelRate = Double(targetW) * Double(targetH) * Double(clampedFPS)
-        let bitrate = max(8_000_000, min(45_000_000, Int(pixelRate * 0.15)))
+        let bitrate = max(8_000_000, min(35_000_000, Int(pixelRate * 0.15)))
         let compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
             AVVideoExpectedSourceFrameRateKey: clampedFPS,
@@ -600,14 +637,18 @@ actor VideoOptimizer {
                 usleep(2000)
                 continue
             }
-            guard let sample = readerOutput.copyNextSampleBuffer() else { break }
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-            if !adaptor.append(pixelBuffer, withPresentationTime: pts) {
-                throw writer.error ?? NSError(domain: "DriftVideoOptimizer", code: 8, userInfo: [
-                    NSLocalizedDescriptionKey: "Could not append encoded frame."
-                ])
+            let keepGoing: Bool = try autoreleasepool {
+                guard let sample = readerOutput.copyNextSampleBuffer() else { return false }
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return true }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                if !adaptor.append(pixelBuffer, withPresentationTime: pts) {
+                    throw writer.error ?? NSError(domain: "DriftVideoOptimizer", code: 8, userInfo: [
+                        NSLocalizedDescriptionKey: "Could not append encoded frame."
+                    ])
+                }
+                return true
             }
+            if !keepGoing { break }
         }
         if reader.status == .failed {
             throw reader.error ?? NSError(domain: "DriftVideoOptimizer", code: 9, userInfo: [

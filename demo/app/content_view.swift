@@ -799,6 +799,7 @@ private struct WallpaperPreviewSheet: View {
     @State private var availableFrameRates: [Int] = []
     @State private var selectedFrameRate = 0
     @State private var sourceFrameRate: Double = 0
+    @State private var sourceRequiresHEVC = false
 
     private var effectiveLocal: LocalWallpaper? {
         if let savedLocal { return savedLocal }
@@ -971,7 +972,9 @@ private struct WallpaperPreviewSheet: View {
                             .foregroundStyle(.white.opacity(0.8))
                         Spacer()
                         if sourceFrameRate > 0 {
-                            Text("Source \(Int(sourceFrameRate.rounded())) fps")
+                            Text(sourceRequiresHEVC
+                                ? "Source \(Int(sourceFrameRate.rounded())) fps · HEVC"
+                                : "Source \(Int(sourceFrameRate.rounded())) fps")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.55))
                         }
@@ -1183,20 +1186,28 @@ private struct WallpaperPreviewSheet: View {
             let options = info.availableFrameRates
             availableFrameRates = options
             sourceFrameRate = info.frameRate
+            sourceRequiresHEVC = info.requiresHEVCOptimization
             let key = frameRateKey(for: local)
             let stored = UserDefaults.standard.integer(forKey: key)
+            let hasCachedOpt = FileManager.default.fileExists(atPath: local.optimizedURL.path)
             let target: Int
-            if stored > 0 && options.contains(stored),
-               stored < info.defaultFrameRate,
-               FileManager.default.fileExists(atPath: local.optimizedURL.path) {
+            if stored > 0 && (options.isEmpty || options.contains(stored)),
+               (stored < info.defaultFrameRate || info.requiresHEVCOptimization),
+               hasCachedOpt {
                 target = stored
             } else {
                 target = info.defaultFrameRate
-                UserDefaults.standard.removeObject(forKey: key)
+                if !info.requiresHEVCOptimization {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
             }
             selectedFrameRate = target
-            // Never auto-transcode on open: the original 120/60 fps file plays
-            // untouched until the user explicitly picks a lower frame rate.
+            let needsOpt = VideoOptimizer.needsTranscode(info, targetFPS: target)
+            let cachedMatches = hasCachedOpt && stored == target
+            if needsOpt && !cachedMatches {
+                UserDefaults.standard.set(target, forKey: key)
+                await runOptimization(local: local, fps: target, forceReencode: hasCachedOpt)
+            }
         }
     }
 
@@ -1205,7 +1216,7 @@ private struct WallpaperPreviewSheet: View {
               let local = effectiveLocal else { return }
         selectedFrameRate = fps
         let key = frameRateKey(for: local)
-        let keepSource = Double(fps) >= sourceFrameRate - 0.5
+        let keepSource = !sourceRequiresHEVC && Double(fps) >= sourceFrameRate - 0.5
         if keepSource {
             UserDefaults.standard.removeObject(forKey: key)
             try? FileManager.default.removeItem(at: local.optimizedURL)
