@@ -398,7 +398,12 @@ actor VideoOptimizer {
         }
         let natural = (try? await track.load(.naturalSize)) ?? .zero
         let transform = (try? await track.load(.preferredTransform)) ?? .identity
-        let rawFPS = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+        var rawFPS = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+        if rawFPS <= 0,
+           let minDur = try? await track.load(.minFrameDuration),
+           minDur.isValid, minDur.seconds > 0 {
+            rawFPS = 1.0 / minDur.seconds
+        }
         let display = CGRect(origin: .zero, size: natural).applying(transform)
         let width = abs(display.width), height = abs(display.height)
         guard width > 0, height > 0 else { return nil }

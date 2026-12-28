@@ -198,7 +198,8 @@ private struct LibraryTabView: View {
             .photosPicker(
                 isPresented: $showingPhotoPicker,
                 selection: $pickedPhotoItem,
-                matching: .videos
+                matching: .videos,
+                preferredItemEncoding: .current
             )
             .onChange(of: pickedPhotoItem) { newItem in
                 guard let newItem else { return }
