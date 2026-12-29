@@ -509,10 +509,11 @@ enum NativeClockRenderer {
             let nowMedia = CACurrentMediaTime()
             let cal = Calendar.current
             let comps = cal.dateComponents([.hour, .minute, .second, .nanosecond], from: now)
-            let secSinceMidnight = Double((comps.hour ?? 0) * 3600 +
-                                          (comps.minute ?? 0) * 60 +
-                                          (comps.second ?? 0)) +
-                                   Double(comps.nanosecond ?? 0) / 1_000_000_000.0
+            let hSec: Double = Double(comps.hour ?? 0) * 3600.0
+            let mSec: Double = Double(comps.minute ?? 0) * 60.0
+            let sSec: Double = Double(comps.second ?? 0)
+            let nsSec: Double = Double(comps.nanosecond ?? 0) / 1_000_000_000.0
+            let secSinceMidnight: Double = hSec + mSec + sSec + nsSec
 
             // 3. Hours layer (12 frames for 12h, 24 frames for 24h)
             let hoursLayer = CALayer()
@@ -1014,15 +1015,18 @@ struct WidgetsTabView: View {
                     }
                     Slider(value: $store.config.tiltDegrees, in: -20...20, step: 0.5)
                     HStack(spacing: 8) {
-                        ForEach([(0.0, "0° Straight"), (4.5, "4.5°"), (14.8, "14.8° Match")], id: \.0) { deg, title in
-                            Button(title) {
-                                store.config.tiltDegrees = deg
+                        let presets: [(deg: Double, title: String)] = [
+                            (0.0, "0° Straight"), (4.5, "4.5°"), (14.8, "14.8° Match")
+                        ]
+                        ForEach(presets, id: \.deg) { preset in
+                            Button(preset.title) {
+                                store.config.tiltDegrees = preset.deg
                             }
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(
-                                abs(store.config.tiltDegrees - deg) < 0.3
+                                abs(store.config.tiltDegrees - preset.deg) < 0.3
                                 ? Color.accentColor.opacity(0.25)
                                 : Color(uiColor: .tertiarySystemFill),
                                 in: Capsule()
