@@ -8697,7 +8697,7 @@ cleanup:
 
 enum {
     RCDuoOverlaySpillBytes = 80,
-    RCDuoOverlayTableMax = 0xC00,
+    RCDuoOverlayTableMax = 0xE00,
     RCDuoOverlayPhasePauseSeconds = 12,
 };
 
@@ -8986,16 +8986,19 @@ static BOOL RCDuoRunOverlayInner(
     void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
     const char *urlEnv = getenv("DRIFT_VIDEO_URL");
     const char *fileEnv = getenv("DRIFT_VIDEO_FILENAME");
-    const char *widgetEnv = getenv("DRIFT_WIDGET_URL");
+    const char *widgetEnv = getenv("DRIFT_WIDGET_ARCHIVE_URL");
     const char *hideDockEnv = getenv("DRIFT_HIDE_DOCK_PILL");
     const char *widgetAboveEnv = getenv("DRIFT_WIDGET_ABOVE_ICONS");
+    const char *miniDockEnv = getenv("DRIFT_MINI_DOCK_2X2");
     NSString *videoURL = urlEnv ? [NSString stringWithUTF8String:urlEnv] : nil;
     NSString *videoName = fileEnv ? [NSString stringWithUTF8String:fileEnv] : nil;
     NSString *widgetURL = (widgetEnv && widgetEnv[0]) ?
         [NSString stringWithUTF8String:widgetEnv] : nil;
-    BOOL hasWidget = widgetURL.length > 0;
+    BOOL hasArchive = widgetURL.length > 0;
     BOOL hasDockSetting = (hideDockEnv && hideDockEnv[0] != 0);
     BOOL hideDockPill = hasDockSetting && (hideDockEnv[0] == '1');
+    BOOL hasMiniDockSetting = (miniDockEnv && miniDockEnv[0] != 0);
+    BOOL miniDock2x2 = hasMiniDockSetting && (miniDockEnv[0] == '1');
     BOOL widgetsAboveIcons = (widgetAboveEnv && widgetAboveEnv[0] == '1');
     videoName = videoName.lastPathComponent;
     NSString *ext = videoName.pathExtension.lowercaseString;
@@ -9079,17 +9082,6 @@ static BOOL RCDuoRunOverlayInner(
     RC_DUO_APPEND_NS(offsetTimerSel, @"scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
     RC_DUO_APPEND_NS(offsetPlaySel, @"play");
     RC_DUO_APPEND_NS(offsetClassKey, @"class");
-    RC_DUO_APPEND_NS(offsetWebKitPath,
-        @"/System/Library/Frameworks/WebKit.framework/WebKit");
-    RC_DUO_APPEND_NS(offsetSelSetBackgroundColor, @"setBackgroundColor:");
-    RC_DUO_APPEND_NS(offsetSelSetUnderPageBg, @"setUnderPageBackgroundColor:");
-    RC_DUO_APPEND_NS(offsetSelSetUserInteraction, @"setUserInteractionEnabled:");
-    RC_DUO_APPEND_NS(offsetSelScrollView, @"scrollView");
-    RC_DUO_APPEND_NS(offsetSelSetScrollEnabled, @"setScrollEnabled:");
-    RC_DUO_APPEND_NS(offsetSelSetBounces, @"setBounces:");
-    RC_DUO_APPEND_NS(offsetSelSetInsetBehavior, @"setContentInsetAdjustmentBehavior:");
-    RC_DUO_APPEND_NS(offsetSelLoadHTML, @"loadHTMLString:baseURL:");
-    RC_DUO_APPEND_NS(offsetSelAddSubview, @"addSubview:");
     RC_DUO_APPEND_NS(offsetPauseSel, @"pause");
     RC_DUO_APPEND_NS(offsetDefaultCenterSel, @"defaultCenter");
     RC_DUO_APPEND_NS(offsetAddObserverSel,
@@ -9108,14 +9100,31 @@ static BOOL RCDuoRunOverlayInner(
         @"SBCoverSheetDidDismissNotification");
     RC_DUO_APPEND_NS(offsetLayerNameKey, @"name");
     RC_DUO_APPEND_NS(offsetLayerMarker, @"DriftVideoLayer");
+    RC_DUO_APPEND_NS(offsetWidgetMarker, @"DriftWidgetLayer");
     RC_DUO_APPEND_NS(offsetSublayersKey, @"sublayers");
     RC_DUO_APPEND_NS(offsetRemoveObserverSel, @"removeObserver:");
     RC_DUO_APPEND_NS(offsetLayerPlayerSel, @"player");
     RC_DUO_APPEND_NS(offsetRemoveFromSuperlayerSel, @"removeFromSuperlayer");
-    RC_DUO_APPEND_NS(offsetWidgetPath, @"/var/mobile/Library/Drift/widget.html");
+    RC_DUO_APPEND_NS(offsetWidgetArchivePath, @"/var/mobile/Library/Drift/widget.caar");
     RC_DUO_APPEND_NS(offsetDockViewClass, @"SBDockView");
     RC_DUO_APPEND_NS(offsetIconListViewClass, @"SBIconListView");
-    RC_DUO_APPEND_NS(offsetWKWebViewClass, @"WKWebView");
+    RC_DUO_APPEND_NS(offsetDockListClass, @"SBDockIconListView");
+    RC_DUO_APPEND_NS(offsetUnarchiverClass, @"NSKeyedUnarchiver");
+    RC_DUO_APPEND_NS(offsetMutableArrayClass, @"NSMutableArray");
+    RC_DUO_APPEND_NS(offsetPayloadKey, @"driftPayload");
+    RC_DUO_APPEND_NS(offsetKeyRoot, @"root");
+    RC_DUO_APPEND_NS(offsetKeyStatic, @"static");
+    RC_DUO_APPEND_NS(offsetKeyAnims, @"anims");
+    RC_DUO_APPEND_NS(offsetKeyLayer, @"layer");
+    RC_DUO_APPEND_NS(offsetKeyImage, @"image");
+    RC_DUO_APPEND_NS(offsetKeyImages, @"images");
+    RC_DUO_APPEND_NS(offsetKeyKey, @"key");
+    RC_DUO_APPEND_NS(offsetKeyAnim, @"anim");
+    RC_DUO_APPEND_NS(offsetKeyMiniDockInsets, @"miniDockInsets");
+    RC_DUO_APPEND_NS(offsetKeyMiniDockScale, @"miniDockScale");
+    RC_DUO_APPEND_NS(offsetKeyNormalDockScale, @"normalDockScale");
+    RC_DUO_APPEND_NS(offsetKeyPortraitInsets, @"portraitLayoutInsets");
+    RC_DUO_APPEND_NS(offsetKeyIconContentScale, @"iconContentScale");
     RC_DUO_APPEND_NS(offsetSelSubviews, @"subviews");
     RC_DUO_APPEND_NS(offsetSelIsKindOfClass, @"isKindOfClass:");
     RC_DUO_APPEND_NS(offsetSelBackgroundView, @"backgroundView");
@@ -9123,15 +9132,35 @@ static BOOL RCDuoRunOverlayInner(
     RC_DUO_APPEND_NS(offsetSelLayer, @"layer");
     RC_DUO_APPEND_NS(offsetSelCount, @"count");
     RC_DUO_APPEND_NS(offsetSelObjectAtIndex, @"objectAtIndex:");
-    RC_DUO_APPEND_NS(offsetSelStopLoading, @"stopLoading");
-    RC_DUO_APPEND_NS(offsetSelRemoveFromSuperview, @"removeFromSuperview");
-    RC_DUO_APPEND_NS(offsetSelSetOpaque, @"setOpaque:");
     RC_DUO_APPEND_NS(offsetSelSetClipsToBounds, @"setClipsToBounds:");
-    RC_DUO_APPEND_NS(offsetSelLoadFileURL, @"loadFileURL:allowingReadAccessToURL:");
-    RC_DUO_APPEND_NS(offsetSelInsertSubviewAtIndex, @"insertSubview:atIndex:");
     RC_DUO_APPEND_NS(offsetSelInsertSublayerAtIndex, @"insertSublayer:atIndex:");
+    RC_DUO_APPEND_NS(offsetSelAddSublayer, @"addSublayer:");
+    RC_DUO_APPEND_NS(offsetSelIsEqualToString, @"isEqualToString:");
+    RC_DUO_APPEND_NS(offsetSelInitReadingData, @"initForReadingFromData:error:");
+    RC_DUO_APPEND_NS(offsetSelSetSecureCoding, @"setRequiresSecureCoding:");
+    RC_DUO_APPEND_NS(offsetSelDecodeObjKey, @"decodeObjectForKey:");
+    RC_DUO_APPEND_NS(offsetSelFinishDecoding, @"finishDecoding");
+    RC_DUO_APPEND_NS(offsetSelObjectForKey, @"objectForKey:");
+    RC_DUO_APPEND_NS(offsetSelCGImage, @"CGImage");
+    RC_DUO_APPEND_NS(offsetSelSetContents, @"setContents:");
+    RC_DUO_APPEND_NS(offsetSelSetValues, @"setValues:");
+    RC_DUO_APPEND_NS(offsetSelAddAnimation, @"addAnimation:forKey:");
+    RC_DUO_APPEND_NS(offsetSelArray, @"array");
+    RC_DUO_APPEND_NS(offsetSelAddObject, @"addObject:");
+    RC_DUO_APPEND_NS(offsetSelDockListView, @"dockListView");
+    RC_DUO_APPEND_NS(offsetSelLayout, @"layout");
+    RC_DUO_APPEND_NS(offsetSelLayoutConfig, @"layoutConfiguration");
+    RC_DUO_APPEND_NS(offsetSelPortraitCols, @"numberOfPortraitColumns");
+    RC_DUO_APPEND_NS(offsetSelPortraitRows, @"numberOfPortraitRows");
+    RC_DUO_APPEND_NS(offsetSelSetPortraitCols, @"setNumberOfPortraitColumns:");
+    RC_DUO_APPEND_NS(offsetSelSetPortraitRows, @"setNumberOfPortraitRows:");
+    RC_DUO_APPEND_NS(offsetSelSetPortraitInsets, @"setPortraitLayoutInsets:");
+    RC_DUO_APPEND_NS(offsetSelSetIconScale, @"setIconContentScale:");
+    RC_DUO_APPEND_NS(offsetSelLayoutIconsNow, @"layoutIconsNow");
+    RC_DUO_APPEND_NS(offsetSelSetNeedsLayout, @"setNeedsLayout");
+    RC_DUO_APPEND_NS(offsetSelLayoutIfNeeded, @"layoutIfNeeded");
     size_t offsetWidgetURL = length;
-    if (hasWidget) {
+    if (hasArchive) {
         NSData *dw_ = [widgetURL dataUsingEncoding:NSUTF8StringEncoding];
         if (!dw_.length || dw_.length + 1 > sizeof(table) - length) return NO;
         memcpy(table + length, dw_.bytes, dw_.length);
@@ -9649,93 +9678,187 @@ static BOOL RCDuoRunOverlayInner(
         pendingActive, selRegisterFn, buffer, offsetSelObjectAtIndex, logger,
         error, @"sel_registerName(objectAtIndex:)");
 
-    /* Same-boot widget cleanup: always remove any previous WKWebView overlay
-     * in foundView (even when applying wallpaper-only so disabling widgets
+    /* Same-boot native widget cleanup: remove any previous DriftWidgetLayer
+     * in foundLayer (even when applying wallpaper-only so disabling widgets
      * actually clears them). */
-    if (selSubviews && selIsKindOfClass && selCount && selObjectAtIndex &&
-        selSetHidden) {
+    if (selCount && selObjectAtIndex && removeSublayerSel) {
         NSError *cleanupErr = nil;
-        uint64_t existingWebViewClass = 0;
-        arguments[0] = buffer + offsetWKWebViewClass;
-        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
-            NULL, 0, &existingWebViewClass, logger, &cleanupErr,
-            @"objc_getClass(WKWebView-existing)");
-        if (existingWebViewClass) {
-            uint64_t selStopLoading = RCDuoRemoteSelectorAtOffset(
-                signer, targetThread, targetOriginalOptions, exceptionPort,
-                pending, pendingActive, selRegisterFn, buffer,
-                offsetSelStopLoading, logger, &cleanupErr,
-                @"sel_registerName(stopLoading)");
-            uint64_t selRemoveFromSuperview = RCDuoRemoteSelectorAtOffset(
-                signer, targetThread, targetOriginalOptions, exceptionPort,
-                pending, pendingActive, selRegisterFn, buffer,
-                offsetSelRemoveFromSuperview, logger, &cleanupErr,
-                @"sel_registerName(removeFromSuperview)");
-            uint64_t homeSubviews = 0, homeSubCount = 0;
+        uint64_t widgetMarkerStr = 0;
+        uint64_t selIsEqualToString = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetSelIsEqualToString,
+            logger, &cleanupErr, @"sel_registerName(isEqualToString:)");
+        uint64_t selRespClean = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetRespondsToSelector,
+            logger, &cleanupErr, @"sel_registerName(respondsToSelector:)");
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetWidgetMarker, 0, 0, 0,
+            &widgetMarkerStr, logger, &cleanupErr);
+        uint64_t curSublayers = 0, curSubCount = 0;
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, foundLayer,
+            "valueForKey:", 1, sublayersKeyString, 0, 0, 0, &curSublayers,
+            logger, &cleanupErr);
+        if (curSublayers) {
             (void)RCDuoRemoteMessageSelector(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, foundView, selSubviews, 0, 0, 0, 0, 0,
-                &homeSubviews, logger, &cleanupErr, @"objc:foundView.subviews");
-            if (homeSubviews) {
-                (void)RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, homeSubviews, selCount, 0, 0, 0,
-                    0, 0, &homeSubCount, logger, &cleanupErr, @"objc:count");
-            }
-            uint64_t oldWidgets[8] = {0};
-            NSUInteger oldWidgetCount = 0;
-            NSUInteger wScan = (NSUInteger)homeSubCount;
-            if (wScan > 32) wScan = 32;
-            for (NSUInteger wi = 0; wi < wScan && oldWidgetCount < 8; ++wi) {
-                uint64_t sv = 0, isWV = 0;
-                (void)RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, homeSubviews, selObjectAtIndex,
-                    1, wi, 0, 0, 0, &sv, logger, &cleanupErr,
-                    @"objc:objectAtIndex:");
-                if (!sv) continue;
-                (void)RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, sv, selIsKindOfClass, 1,
-                    existingWebViewClass, 0, 0, 0, &isWV, logger, &cleanupErr,
-                    @"objc:isKindOfClass:WKWebView");
-                if (isWV) oldWidgets[oldWidgetCount++] = sv;
-            }
-            for (NSUInteger wi = 0; wi < oldWidgetCount; ++wi) {
-                if (selStopLoading) {
-                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
-                        targetOriginalOptions, exceptionPort, pending,
-                        pendingActive, objcMsgSend, oldWidgets[wi],
-                        selStopLoading, 0, 0, 0, 0, 0, NULL, logger,
-                        &cleanupErr, @"objc:stopLoading");
-                }
-                (void)RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, oldWidgets[wi], selSetHidden, 1,
-                    1, 0, 0, 0, NULL, logger, &cleanupErr, @"objc:hide-old-wv");
-                if (selRemoveFromSuperview) {
-                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
-                        targetOriginalOptions, exceptionPort, pending,
-                        pendingActive, objcMsgSend, oldWidgets[wi],
-                        selRemoveFromSuperview, 0, 0, 0, 0, 0, NULL, logger,
-                        &cleanupErr, @"objc:removeFromSuperview");
-                }
-            }
-            RCLog(logger,
-                @"RC DUO CALL old_widget_cleanup subviews=%llu scanned=%lu removed=%lu",
-                (unsigned long long)homeSubCount, (unsigned long)wScan,
-                (unsigned long)oldWidgetCount);
+                objcMsgSend, curSublayers, selCount, 0, 0, 0, 0, 0,
+                &curSubCount, logger, &cleanupErr, @"objc:sublayers.count");
         }
+        uint64_t oldWidgetLayers[8] = {0};
+        NSUInteger oldWidgetCount = 0;
+        NSUInteger wScan = (NSUInteger)curSubCount;
+        if (wScan > 32) wScan = 32;
+        for (NSUInteger wi = 0; wi < wScan && oldWidgetCount < 8; ++wi) {
+            uint64_t sl = 0, slName = 0, canEq = 0, isMatch = 0;
+            (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, curSublayers, selObjectAtIndex, 1, wi, 0, 0, 0,
+                &sl, logger, &cleanupErr, @"objc:sublayer");
+            if (!sl || !widgetMarkerStr || !selIsEqualToString || !selRespClean)
+                continue;
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, sl, "valueForKey:", 1, nameKeyString, 0, 0, 0,
+                &slName, logger, &cleanupErr);
+            if (!slName) continue;
+            (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, slName, selRespClean, 1, selIsEqualToString, 0, 0,
+                0, &canEq, logger, &cleanupErr, @"objc:name.responds");
+            if (!canEq) continue;
+            (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, slName, selIsEqualToString, 1, widgetMarkerStr, 0,
+                0, 0, &isMatch, logger, &cleanupErr, @"objc:name.isEqual");
+            if (isMatch) oldWidgetLayers[oldWidgetCount++] = sl;
+        }
+        for (NSUInteger wi = 0; wi < oldWidgetCount; ++wi) {
+            (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, oldWidgetLayers[wi], removeSublayerSel, 0, 0, 0, 0,
+                0, NULL, logger, &cleanupErr, @"objc:removeOldWidgetLayer");
+        }
+        RCLog(logger,
+            @"RC DUO CALL old_widget_cleanup sublayers=%llu scanned=%lu removed=%lu",
+            (unsigned long long)curSubCount, (unsigned long)wScan,
+            (unsigned long)oldWidgetCount);
     }
 
-    /* Hide/restore Dock Pill (background glass/blur platter inside SBDockView).
-     * Non-fatal: if iOS 27 changed a class or property name, logs the result
-     * and continues cleanly. */
-    if (hasDockSetting && selSubviews && selIsKindOfClass && selSetHidden &&
-        selLayer && selCount && selObjectAtIndex) {
+    /* Download and unarchive the native CoreAnimation widget + mini-dock
+     * payload dictionary (drift-widget.caar) if provided. Non-fatal so video
+     * wallpaper always succeeds even if the archive is absent. */
+    uint64_t payloadDict = 0;
+    uint64_t selObjectForKey = 0;
+    if (hasArchive) {
+        if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
+                runLoopMode, logger, error, @"widget-checkin")) return NO;
+        NSError *archErr = nil;
+        uint64_t unarchiverClass = 0;
+        arguments[0] = buffer + offsetUnarchiverClass;
+        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+            NULL, 0, &unarchiverClass, logger, &archErr,
+            @"objc_getClass(NSKeyedUnarchiver)");
+        uint64_t selInitReading = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetSelInitReadingData,
+            logger, &archErr, @"sel_registerName(initForReadingFromData:error:)");
+        uint64_t selSetSecure = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetSelSetSecureCoding,
+            logger, &archErr, @"sel_registerName(setRequiresSecureCoding:)");
+        uint64_t selDecodeObj = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetSelDecodeObjKey,
+            logger, &archErr, @"sel_registerName(decodeObjectForKey:)");
+        uint64_t selFinishDec = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetSelFinishDecoding,
+            logger, &archErr, @"sel_registerName(finishDecoding)");
+        selObjectForKey = RCDuoRemoteSelectorAtOffset(
+            signer, targetThread, targetOriginalOptions, exceptionPort, pending,
+            pendingActive, selRegisterFn, buffer, offsetSelObjectForKey,
+            logger, &archErr, @"sel_registerName(objectForKey:)");
+
+        uint64_t archURLStr = 0, archRemoteURL = 0, archData = 0, archLen = 0;
+        uint64_t archPathStr = 0, payloadKeyStr = 0, unarchiver = 0;
+        if (unarchiverClass && selInitReading && selSetSecure && selDecodeObj &&
+            selFinishDec && selObjectForKey &&
+            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+                "stringWithUTF8String:", 1, buffer + offsetWidgetURL, 0, 0, 0,
+                &archURLStr, logger, &archErr) && archURLStr &&
+            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
+                "URLWithString:", 1, archURLStr, 0, 0, 0, &archRemoteURL,
+                logger, &archErr) && archRemoteURL &&
+            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, objcMsgSend, dataClass,
+                "dataWithContentsOfURL:", 1, archRemoteURL, 0, 0, 0, &archData,
+                logger, &archErr) && archData) {
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, archData, "length", 0, 0, 0, 0, 0, &archLen,
+                logger, &archErr);
+            if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcMsgSend,
+                    stringClass, "stringWithUTF8String:", 1,
+                    buffer + offsetWidgetArchivePath, 0, 0, 0, &archPathStr,
+                    logger, &archErr) && archPathStr) {
+                (void)RCDuoRemoteMessage(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, archData,
+                    "writeToFile:atomically:", 2, archPathStr, 1, 0, 0, NULL,
+                    logger, &archErr);
+            }
+            if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcMsgSend,
+                    stringClass, "stringWithUTF8String:", 1,
+                    buffer + offsetPayloadKey, 0, 0, 0, &payloadKeyStr, logger,
+                    &archErr) && payloadKeyStr &&
+                RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, objcMsgSend,
+                    unarchiverClass, "alloc", 0, 0, 0, 0, 0, &unarchiver,
+                    logger, &archErr) && unarchiver &&
+                RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, unarchiver, selInitReading, 2,
+                    archData, 0, 0, 0, &unarchiver, logger, &archErr,
+                    @"objc:initForReadingFromData:error:") && unarchiver) {
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, unarchiver, selSetSecure, 1, 0,
+                    0, 0, 0, NULL, logger, &archErr,
+                    @"objc:setRequiresSecureCoding:NO");
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, unarchiver, selDecodeObj, 1,
+                    payloadKeyStr, 0, 0, 0, &payloadDict, logger, &archErr,
+                    @"objc:decodeObjectForKey:driftPayload");
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, unarchiver, selFinishDec, 0, 0,
+                    0, 0, 0, NULL, logger, &archErr, @"objc:finishDecoding");
+            }
+        }
+        RCLog(logger,
+            @"RC DUO CALL widget_archive bytes=%llu payload=0x%016llx err=%@",
+            (unsigned long long)archLen, payloadDict,
+            archErr ? archErr.localizedDescription : @"none");
+    }
+
+    /* Hide/restore Dock Pill + optional 2x2 Mini-Dock layout on SBDockIconListView.
+     * Non-fatal: logs every discovered class/property so any iOS 27 layout
+     * adjustment is immediately visible in Demo.log. */
+    if ((hasDockSetting || hasMiniDockSetting) && selSubviews &&
+        selIsKindOfClass && selSetHidden && selLayer && selCount &&
+        selObjectAtIndex) {
         NSError *dockErr = nil;
-        uint64_t dockViewClass = 0, iconListViewClass = 0;
+        uint64_t dockViewClass = 0, iconListViewClass = 0, dockListClass = 0;
         arguments[0] = buffer + offsetDockViewClass;
         (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
@@ -9746,6 +9869,11 @@ static BOOL RCDuoRunOverlayInner(
             exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
             NULL, 0, &iconListViewClass, logger, &dockErr,
             @"objc_getClass(SBIconListView)");
+        arguments[0] = buffer + offsetDockListClass;
+        (void)RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcGetClassFn, arguments, 1,
+            NULL, 0, &dockListClass, logger, &dockErr,
+            @"objc_getClass(SBDockIconListView)");
         uint64_t selBackgroundView = RCDuoRemoteSelectorAtOffset(
             signer, targetThread, targetOriginalOptions, exceptionPort, pending,
             pendingActive, selRegisterFn, buffer, offsetSelBackgroundView,
@@ -9755,31 +9883,45 @@ static BOOL RCDuoRunOverlayInner(
             pendingActive, selRegisterFn, buffer, offsetRespondsToSelector,
             logger, &dockErr, @"sel_registerName(respondsToSelector:)");
         uint64_t dockView = 0;
+        uint64_t dockListView = 0;
         NSUInteger visitedCount = 0;
-        if (dockViewClass) {
+        if (dockViewClass || dockListClass) {
             uint64_t roots[2] = { foundView, (foundWin && foundWin != foundView) ? foundWin : 0 };
-            for (NSUInteger ri = 0; ri < 2 && !dockView; ++ri) {
+            for (NSUInteger ri = 0; ri < 2 && (!dockView || !dockListView); ++ri) {
                 if (!roots[ri]) continue;
-                uint64_t qViews[96] = {0};
-                uint8_t qDepth[96] = {0};
+                uint64_t qViews[160] = {0};
+                uint8_t qDepth[160] = {0};
                 NSUInteger qHead = 0, qTail = 0;
                 qViews[qTail] = roots[ri];
                 qDepth[qTail++] = 0;
-                while (qHead < qTail && !dockView) {
+                while (qHead < qTail && (!dockView || !dockListView)) {
                     uint64_t cur = qViews[qHead];
                     uint8_t d = qDepth[qHead++];
                     visitedCount++;
-                    uint64_t isDock = 0;
-                    if (!RCDuoRemoteMessageSelector(signer, targetThread,
-                            targetOriginalOptions, exceptionPort, pending,
-                            pendingActive, objcMsgSend, cur, selIsKindOfClass,
-                            1, dockViewClass, 0, 0, 0, &isDock, logger,
-                            &dockErr, @"objc:isKindOfClass:SBDockView")) break;
-                    if (isDock) {
-                        dockView = cur;
-                        break;
+                    if (dockViewClass && !dockView) {
+                        uint64_t isDock = 0;
+                        if (RCDuoRemoteMessageSelector(signer, targetThread,
+                                targetOriginalOptions, exceptionPort, pending,
+                                pendingActive, objcMsgSend, cur,
+                                selIsKindOfClass, 1, dockViewClass, 0, 0, 0,
+                                &isDock, logger, &dockErr,
+                                @"objc:isKindOfClass:SBDockView") && isDock) {
+                            dockView = cur;
+                        }
                     }
-                    if (d >= 6 || qTail >= 96) continue;
+                    if (dockListClass && !dockListView) {
+                        uint64_t isDL = 0;
+                        if (RCDuoRemoteMessageSelector(signer, targetThread,
+                                targetOriginalOptions, exceptionPort, pending,
+                                pendingActive, objcMsgSend, cur,
+                                selIsKindOfClass, 1, dockListClass, 0, 0, 0,
+                                &isDL, logger, &dockErr,
+                                @"objc:isKindOfClass:SBDockIconListView") &&
+                            isDL) {
+                            dockListView = cur;
+                        }
+                    }
+                    if (d >= 7 || qTail >= 160) continue;
                     uint64_t svArr = 0, svCnt = 0;
                     if (!RCDuoRemoteMessageSelector(signer, targetThread,
                             targetOriginalOptions, exceptionPort, pending,
@@ -9792,8 +9934,8 @@ static BOOL RCDuoRunOverlayInner(
                             0, 0, 0, &svCnt, logger, &dockErr,
                             @"objc:subviews.count")) continue;
                     NSUInteger lim = (NSUInteger)svCnt;
-                    if (lim > 20) lim = 20;
-                    for (NSUInteger si = 0; si < lim && qTail < 96; ++si) {
+                    if (lim > 24) lim = 24;
+                    for (NSUInteger si = 0; si < lim && qTail < 160; ++si) {
                         uint64_t child = 0;
                         if (!RCDuoRemoteMessageSelector(signer, targetThread,
                                 targetOriginalOptions, exceptionPort, pending,
@@ -9810,7 +9952,7 @@ static BOOL RCDuoRunOverlayInner(
         uint64_t bgPropView = 0;
         NSUInteger dockSubviewsToggled = 0;
         uint64_t dockSubCount = 0;
-        if (dockView) {
+        if (dockView && hasDockSetting) {
             uint64_t hideFlag = hideDockPill ? 1 : 0;
             if (selBackgroundView && selRespondsDock) {
                 uint64_t hasBG = 0;
@@ -9876,7 +10018,10 @@ static BOOL RCDuoRunOverlayInner(
                         iconListViewClass, 0, 0, 0, &isIcons, logger, &dockErr,
                         @"objc:isKindOfClass:SBIconListView");
                 }
-                if (isIcons) continue;
+                if (isIcons) {
+                    if (!dockListView) dockListView = dsv;
+                    continue;
+                }
                 (void)RCDuoRemoteMessageSelector(signer, targetThread,
                     targetOriginalOptions, exceptionPort, pending,
                     pendingActive, objcMsgSend, dsv, selSetHidden, 1, hideFlag,
@@ -9902,304 +10047,629 @@ static BOOL RCDuoRunOverlayInner(
             hideDockPill ? 1 : 0, dockViewClass, iconListViewClass, dockView,
             bgPropView, (unsigned long long)dockSubCount,
             (unsigned long)dockSubviewsToggled, (unsigned long)visitedCount);
+
+        /* Native 2x2 Mini-Dock layout reshape via SBDockIconListView's
+         * SBIconListGridLayoutConfiguration + iconContentScale so real dock
+         * icons inherit Liquid Glass / Dark / Tinted themes and native
+         * open/close zoom animations. */
+        if (hasMiniDockSetting) {
+            NSError *mdErr = nil;
+            uint64_t selDockListView = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelDockListView, logger, &mdErr,
+                @"sel_registerName(dockListView)");
+            if (!dockListView && dockView && selDockListView && selRespondsDock) {
+                uint64_t hasDLProp = 0;
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, dockView, selRespondsDock, 1,
+                    selDockListView, 0, 0, 0, &hasDLProp, logger, &mdErr,
+                    @"objc:dock.respondsToDockListView");
+                if (hasDLProp) {
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, dockView, selDockListView,
+                        0, 0, 0, 0, 0, &dockListView, logger, &mdErr,
+                        @"objc:dock.dockListView");
+                }
+            }
+            uint64_t dockLayout = 0, layoutCfg = 0;
+            uint64_t beforeCols = 0, beforeRows = 0;
+            uint64_t afterCols = 0, afterRows = 0;
+            uint64_t listIconSubs = 0;
+            int appliedInsets = 0, appliedScale = 0;
+            if (dockListView && selRespondsDock) {
+                uint64_t selLayout = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelLayout, logger, &mdErr,
+                    @"sel_registerName(layout)");
+                uint64_t selLayoutConfig = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelLayoutConfig, logger, &mdErr,
+                    @"sel_registerName(layoutConfiguration)");
+                uint64_t selCols = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelPortraitCols, logger, &mdErr,
+                    @"sel_registerName(numberOfPortraitColumns)");
+                uint64_t selRows = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelPortraitRows, logger, &mdErr,
+                    @"sel_registerName(numberOfPortraitRows)");
+                uint64_t selSetCols = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelSetPortraitCols, logger, &mdErr,
+                    @"sel_registerName(setNumberOfPortraitColumns:)");
+                uint64_t selSetRows = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelSetPortraitRows, logger, &mdErr,
+                    @"sel_registerName(setNumberOfPortraitRows:)");
+                uint64_t selSetInsets = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelSetPortraitInsets, logger, &mdErr,
+                    @"sel_registerName(setPortraitLayoutInsets:)");
+                uint64_t selSetIconScale = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelSetIconScale, logger, &mdErr,
+                    @"sel_registerName(setIconContentScale:)");
+                uint64_t selLayoutIconsNow = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelLayoutIconsNow, logger, &mdErr,
+                    @"sel_registerName(layoutIconsNow)");
+                uint64_t selSetNeedsLayout = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelSetNeedsLayout, logger, &mdErr,
+                    @"sel_registerName(setNeedsLayout)");
+                uint64_t selLayoutIfNeeded = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelLayoutIfNeeded, logger, &mdErr,
+                    @"sel_registerName(layoutIfNeeded)");
+                uint64_t selSetClips = RCDuoRemoteSelectorAtOffset(
+                    signer, targetThread, targetOriginalOptions, exceptionPort,
+                    pending, pendingActive, selRegisterFn, buffer,
+                    offsetSelSetClipsToBounds, logger, &mdErr,
+                    @"sel_registerName(setClipsToBounds:)");
+
+                uint64_t ok = 0;
+                if (selLayout) {
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, dockListView,
+                        selRespondsDock, 1, selLayout, 0, 0, 0, &ok, logger,
+                        &mdErr, @"objc:dlv.resp(layout)");
+                    if (ok) {
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockListView, selLayout,
+                            0, 0, 0, 0, 0, &dockLayout, logger, &mdErr,
+                            @"objc:dlv.layout");
+                    }
+                }
+                if (dockLayout && selLayoutConfig) {
+                    ok = 0;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, dockLayout, selRespondsDock,
+                        1, selLayoutConfig, 0, 0, 0, &ok, logger, &mdErr,
+                        @"objc:layout.resp(layoutConfiguration)");
+                    if (ok) {
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockLayout,
+                            selLayoutConfig, 0, 0, 0, 0, 0, &layoutCfg, logger,
+                            &mdErr, @"objc:layout.layoutConfiguration");
+                    }
+                }
+                if (layoutCfg && selCols && selRows) {
+                    ok = 0;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, layoutCfg, selRespondsDock,
+                        1, selCols, 0, 0, 0, &ok, logger, &mdErr,
+                        @"objc:cfg.resp(cols)");
+                    if (ok) {
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, layoutCfg, selCols, 0,
+                            0, 0, 0, 0, &beforeCols, logger, &mdErr,
+                            @"objc:cfg.cols");
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, layoutCfg, selRows, 0,
+                            0, 0, 0, 0, &beforeRows, logger, &mdErr,
+                            @"objc:cfg.rows");
+                    }
+                }
+
+                BOOL shouldMutate = miniDock2x2 ||
+                    (beforeCols == 2 && beforeRows == 2);
+                if (shouldMutate) {
+                    if (selSetClips) {
+                        if (dockView) {
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, dockView, selSetClips, 1,
+                                miniDock2x2 ? 0 : 1, 0, 0, 0, NULL, logger,
+                                &mdErr, @"objc:dock.setClipsToBounds:");
+                        }
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockListView,
+                            selSetClips, 1, miniDock2x2 ? 0 : 1, 0, 0, 0, NULL,
+                            logger, &mdErr, @"objc:dlv.setClipsToBounds:");
+                    }
+                    if (layoutCfg && selSetCols && selSetRows) {
+                        uint64_t canSetC = 0, canSetR = 0;
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, layoutCfg,
+                            selRespondsDock, 1, selSetCols, 0, 0, 0, &canSetC,
+                            logger, &mdErr, @"objc:cfg.resp(setCols:)");
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, layoutCfg,
+                            selRespondsDock, 1, selSetRows, 0, 0, 0, &canSetR,
+                            logger, &mdErr, @"objc:cfg.resp(setRows:)");
+                        if (canSetC && canSetR) {
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, layoutCfg, selSetCols, 1,
+                                miniDock2x2 ? 2 : 4, 0, 0, 0, NULL, logger,
+                                &mdErr, @"objc:cfg.setCols:");
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, layoutCfg, selSetRows, 1,
+                                miniDock2x2 ? 2 : 1, 0, 0, 0, NULL, logger,
+                                &mdErr, @"objc:cfg.setRows:");
+                        }
+                        if (miniDock2x2 && payloadDict && selObjectForKey &&
+                            selSetInsets) {
+                            uint64_t canSetIns = 0;
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, layoutCfg, selRespondsDock, 1,
+                                selSetInsets, 0, 0, 0, &canSetIns, logger,
+                                &mdErr, @"objc:cfg.resp(setInsets:)");
+                            if (canSetIns) {
+                                uint64_t kIns = 0, insVal = 0, kPortIns = 0;
+                                if (RCDuoRemoteMessage(signer, targetThread,
+                                        targetOriginalOptions, exceptionPort,
+                                        pending, pendingActive, objcMsgSend,
+                                        stringClass, "stringWithUTF8String:", 1,
+                                        buffer + offsetKeyMiniDockInsets, 0, 0,
+                                        0, &kIns, logger, &mdErr) && kIns &&
+                                    RCDuoRemoteMessageSelector(signer,
+                                        targetThread, targetOriginalOptions,
+                                        exceptionPort, pending, pendingActive,
+                                        objcMsgSend, payloadDict,
+                                        selObjectForKey, 1, kIns, 0, 0, 0,
+                                        &insVal, logger, &mdErr,
+                                        @"objc:payload[miniDockInsets]") &&
+                                    insVal &&
+                                    RCDuoRemoteMessage(signer, targetThread,
+                                        targetOriginalOptions, exceptionPort,
+                                        pending, pendingActive, objcMsgSend,
+                                        stringClass, "stringWithUTF8String:", 1,
+                                        buffer + offsetKeyPortraitInsets, 0, 0,
+                                        0, &kPortIns, logger, &mdErr) &&
+                                    kPortIns) {
+                                    if (RCDuoRemoteMessage(signer, targetThread,
+                                            targetOriginalOptions,
+                                            exceptionPort, pending,
+                                            pendingActive, objcMsgSend,
+                                            layoutCfg, "setValue:forKey:", 2,
+                                            insVal, kPortIns, 0, 0, NULL,
+                                            logger, &mdErr)) {
+                                        appliedInsets = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (payloadDict && selObjectForKey && selSetIconScale) {
+                        uint64_t canScale = 0;
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockListView,
+                            selRespondsDock, 1, selSetIconScale, 0, 0, 0,
+                            &canScale, logger, &mdErr,
+                            @"objc:dlv.resp(setIconContentScale:)");
+                        if (canScale) {
+                            uint64_t kSc = 0, scNum = 0, kIconSc = 0;
+                            size_t scOff = miniDock2x2 ?
+                                offsetKeyMiniDockScale :
+                                offsetKeyNormalDockScale;
+                            if (RCDuoRemoteMessage(signer, targetThread,
+                                    targetOriginalOptions, exceptionPort,
+                                    pending, pendingActive, objcMsgSend,
+                                    stringClass, "stringWithUTF8String:", 1,
+                                    buffer + scOff, 0, 0, 0, &kSc, logger,
+                                    &mdErr) && kSc &&
+                                RCDuoRemoteMessageSelector(signer, targetThread,
+                                    targetOriginalOptions, exceptionPort,
+                                    pending, pendingActive, objcMsgSend,
+                                    payloadDict, selObjectForKey, 1, kSc, 0, 0,
+                                    0, &scNum, logger, &mdErr,
+                                    @"objc:payload[dockScale]") && scNum &&
+                                RCDuoRemoteMessage(signer, targetThread,
+                                    targetOriginalOptions, exceptionPort,
+                                    pending, pendingActive, objcMsgSend,
+                                    stringClass, "stringWithUTF8String:", 1,
+                                    buffer + offsetKeyIconContentScale, 0, 0, 0,
+                                    &kIconSc, logger, &mdErr) && kIconSc) {
+                                if (RCDuoRemoteMessage(signer, targetThread,
+                                        targetOriginalOptions, exceptionPort,
+                                        pending, pendingActive, objcMsgSend,
+                                        dockListView, "setValue:forKey:", 2,
+                                        scNum, kIconSc, 0, 0, NULL, logger,
+                                        &mdErr)) {
+                                    appliedScale = 1;
+                                }
+                            }
+                        }
+                    }
+                    if (selLayoutIconsNow) {
+                        uint64_t canL = 0;
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockListView,
+                            selRespondsDock, 1, selLayoutIconsNow, 0, 0, 0,
+                            &canL, logger, &mdErr,
+                            @"objc:dlv.resp(layoutIconsNow)");
+                        if (canL) {
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, dockListView, selLayoutIconsNow, 0,
+                                0, 0, 0, 0, NULL, logger, &mdErr,
+                                @"objc:dlv.layoutIconsNow");
+                        }
+                    }
+                    if (selSetNeedsLayout && selLayoutIfNeeded) {
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockListView,
+                            selSetNeedsLayout, 0, 0, 0, 0, 0, NULL, logger,
+                            &mdErr, @"objc:dlv.setNeedsLayout");
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, dockListView,
+                            selLayoutIfNeeded, 0, 0, 0, 0, 0, NULL, logger,
+                            &mdErr, @"objc:dlv.layoutIfNeeded");
+                        if (dockView) {
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, dockView, selSetNeedsLayout, 0, 0,
+                                0, 0, 0, NULL, logger, &mdErr,
+                                @"objc:dock.setNeedsLayout");
+                            (void)RCDuoRemoteMessageSelector(signer,
+                                targetThread, targetOriginalOptions,
+                                exceptionPort, pending, pendingActive,
+                                objcMsgSend, dockView, selLayoutIfNeeded, 0, 0,
+                                0, 0, 0, NULL, logger, &mdErr,
+                                @"objc:dock.layoutIfNeeded");
+                        }
+                    }
+                }
+                if (layoutCfg && selCols && selRows) {
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, layoutCfg, selCols, 0, 0, 0,
+                        0, 0, &afterCols, logger, &mdErr, @"objc:cfg.cols2");
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, layoutCfg, selRows, 0, 0, 0,
+                        0, 0, &afterRows, logger, &mdErr, @"objc:cfg.rows2");
+                }
+                uint64_t dlSubs = 0;
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, dockListView, selSubviews, 0, 0,
+                    0, 0, 0, &dlSubs, logger, &mdErr, @"objc:dlv.subviews");
+                if (dlSubs) {
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, dlSubs, selCount, 0, 0, 0,
+                        0, 0, &listIconSubs, logger, &mdErr,
+                        @"objc:dlv.subviews.count");
+                }
+            }
+            RCLog(logger,
+                @"RC DUO CALL mini_dock enable=%d listClass=0x%016llx list=0x%016llx layout=0x%016llx cfg=0x%016llx before=%llux%llu after=%llux%llu insets=%d scale=%d icons=%llu",
+                miniDock2x2 ? 1 : 0, dockListClass, dockListView, dockLayout,
+                layoutCfg, (unsigned long long)beforeCols,
+                (unsigned long long)beforeRows, (unsigned long long)afterCols,
+                (unsigned long long)afterRows, appliedInsets, appliedScale,
+                (unsigned long long)listIconSubs);
+        }
     }
 
+    /* Hydrate & attach native CoreAnimation widget tree (zero WebKit). */
     uint64_t widgetView = 0;
-    if (hasWidget) {
-        if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, 1, difftimeFn, runLoopFn,
-                runLoopMode, logger, error, @"widget-checkin")) return NO;
-        /* homeBoundsValue may have been an autoreleased NSValue released by the
-         * check-in's run-loop pool, so re-fetch it after the pause. */
-        uint64_t widgetBoundsValue = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, foundView,
-                "valueForKey:", 1, boundsKey, 0, 0, 0, &widgetBoundsValue,
-                logger, error) || !widgetBoundsValue) return NO;
-        /* Load WebKit inside SpringBoard and resolve WKWebView remotely. */
-        arguments[0] = buffer + offsetWebKitPath;
-        arguments[1] = 2; /* RTLD_NOW */
-        uint64_t webkitHandle = 0;
-        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, dlopenFn, arguments, 2,
-                NULL, 0, &webkitHandle, logger, error,
-                @"dlopen-webkit")) return NO;
-        uint64_t webViewClass = 0;
-        arguments[0] = buffer + offsetWKWebViewClass;
-        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcGetClassFn,
-                arguments, 1, NULL, 0, &webViewClass, logger, error,
-                @"objc_getClass(WKWebView)") || !webViewClass) {
-            if (error) *error = RCError(180,
-                @"WKWebView class was unavailable in SpringBoard");
-            return NO;
-        }
-        uint64_t colorClass = RCDuoClass(signer, "UIColor");
-        if (!colorClass) {
-            if (error) *error = RCError(180,
-                @"UIColor class was unavailable in SpringBoard");
-            return NO;
-        }
-        uint64_t selSetOpaque = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetOpaque, logger, error,
-            @"sel_registerName(setOpaque:)");
-        uint64_t selSetBackgroundColor = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetBackgroundColor, logger, error,
-            @"sel_registerName(setBackgroundColor:)");
-        uint64_t selSetUnderPageBg = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetUnderPageBg, logger, error,
-            @"sel_registerName(setUnderPageBackgroundColor:)");
-        uint64_t selSetUserInteraction = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetUserInteraction, logger, error,
-            @"sel_registerName(setUserInteractionEnabled:)");
-        uint64_t selSetClipsToBounds = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetClipsToBounds, logger, error,
-            @"sel_registerName(setClipsToBounds:)");
-        uint64_t selScrollView = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelScrollView, logger, error,
-            @"sel_registerName(scrollView)");
-        uint64_t selSetScrollEnabled = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetScrollEnabled, logger, error,
-            @"sel_registerName(setScrollEnabled:)");
-        uint64_t selSetBounces = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetBounces, logger, error,
-            @"sel_registerName(setBounces:)");
-        uint64_t selSetInsetBehavior = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelSetInsetBehavior, logger, error,
-            @"sel_registerName(setContentInsetAdjustmentBehavior:)");
-        uint64_t selLoadFileURL = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelLoadFileURL, logger, error,
-            @"sel_registerName(loadFileURL:allowingReadAccessToURL:)");
-        uint64_t selLoadHTML = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelLoadHTML, logger, error,
-            @"sel_registerName(loadHTMLString:baseURL:)");
-        uint64_t selInsertSubviewAtIndex = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelInsertSubviewAtIndex, logger, error,
-            @"sel_registerName(insertSubview:atIndex:)");
-        uint64_t selInsertSublayerAtIndex = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelInsertSublayerAtIndex, logger, error,
-            @"sel_registerName(insertSublayer:atIndex:)");
-        uint64_t selAddSubview = RCDuoRemoteSelectorAtOffset(
-            signer, targetThread, targetOriginalOptions, exceptionPort,
-            pending, pendingActive, selRegisterFn, buffer,
-            offsetSelAddSubview, logger, error,
-            @"sel_registerName(addSubview:)");
-        if (!selSetOpaque || !selSetBackgroundColor || !selSetUnderPageBg ||
-            !selSetUserInteraction || !selSetClipsToBounds || !selScrollView ||
-            !selSetScrollEnabled || !selSetBounces || !selSetInsetBehavior ||
-            !selLoadFileURL || !selLoadHTML || !selInsertSubviewAtIndex ||
-            !selInsertSublayerAtIndex || !selAddSubview) {
-            if (error) *error = RCError(184,
-                @"Could not register WebKit/UIKit selectors in SpringBoard");
-            return NO;
-        }
-        uint64_t widgetURLString = 0, widgetRemoteURL = 0;
-        uint64_t widgetData = 0, widgetHTML = 0;
-        uint64_t widgetDirStr = 0, widgetPathStr = 0;
-        uint64_t widgetFileURL = 0, widgetDirURL = 0, widgetWrote = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-                "stringWithUTF8String:", 1, buffer + offsetWidgetURL, 0, 0, 0,
-                &widgetURLString, logger, error) || !widgetURLString ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, urlClass,
-                "URLWithString:", 1, widgetURLString, 0, 0, 0,
-                &widgetRemoteURL, logger, error) || !widgetRemoteURL ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, dataClass,
-                "dataWithContentsOfURL:", 1, widgetRemoteURL, 0, 0, 0,
-                &widgetData, logger, error) || !widgetData) {
-            if (error) *error = RCError(181,
-                @"SpringBoard could not download the widget HTML");
-            return NO;
-        }
-        /* Persist widget HTML to /var/mobile/Library/Drift/widget.html so
-         * WKWebView loads from a real file:// URL instead of an opaque nil
-         * origin, with loadHTMLString:baseURL: kept as fallback. */
-        if (RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-                "stringWithUTF8String:", 1, buffer + offsetDir, 0, 0, 0,
-                &widgetDirStr, logger, error) && widgetDirStr &&
-            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
-                "stringWithUTF8String:", 1, buffer + offsetWidgetPath, 0, 0, 0,
-                &widgetPathStr, logger, error) && widgetPathStr &&
-            RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetData,
-                "writeToFile:atomically:", 2, widgetPathStr, 1, 0, 0,
-                &widgetWrote, logger, error) && widgetWrote) {
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, urlClass, "fileURLWithPath:", 1, widgetPathStr, 0,
-                0, 0, &widgetFileURL, logger, error);
-            (void)RCDuoRemoteMessage(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, urlClass, "fileURLWithPath:", 1, widgetDirStr, 0,
-                0, 0, &widgetDirURL, logger, error);
-        }
-        if (!widgetFileURL || !widgetDirURL) {
-            if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend,
-                    stringClass, "alloc", 0, 0, 0, 0, 0, &widgetHTML, logger,
-                    error) || !widgetHTML ||
-                !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                    exceptionPort, pending, pendingActive, objcMsgSend,
-                    widgetHTML, "initWithData:encoding:", 2, widgetData, 4, 0,
-                    0, &widgetHTML, logger, error) || !widgetHTML) {
-                if (error) *error = RCError(182,
-                    @"SpringBoard could not decode the widget HTML");
-                return NO;
-            }
-        }
-        uint64_t clearColor = 0, scrollView = 0;
-        if (!RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, webViewClass,
-                "alloc", 0, 0, 0, 0, 0, &widgetView, logger, error) ||
-            !widgetView ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "init", 0, 0, 0, 0, 0, &widgetView, logger, error) ||
-            !widgetView ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, colorClass,
-                "clearColor", 0, 0, 0, 0, 0, &clearColor, logger, error) ||
-            !clearColor ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, widgetView, selSetOpaque, 1, 0, 0, 0, 0, NULL,
-                logger, error, @"objc:setOpaque:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, widgetView, selSetBackgroundColor, 1, clearColor,
-                0, 0, 0, NULL, logger, error, @"objc:setBackgroundColor:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, widgetView, selSetUnderPageBg, 1, clearColor,
-                0, 0, 0, NULL, logger, error,
-                @"objc:setUnderPageBackgroundColor:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, widgetView, selSetUserInteraction, 1, 0, 0, 0, 0,
-                NULL, logger, error, @"objc:setUserInteractionEnabled:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, widgetView, selSetClipsToBounds, 1, 1, 0, 0, 0,
-                NULL, logger, error, @"objc:setClipsToBounds:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, widgetView, selScrollView, 0, 0, 0, 0, 0,
-                &scrollView, logger, error, @"objc:scrollView") ||
-            !scrollView ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, scrollView, selSetOpaque, 1, 0, 0, 0, 0, NULL,
-                logger, error, @"objc:scrollView.setOpaque:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, scrollView, selSetBackgroundColor, 1, clearColor,
-                0, 0, 0, NULL, logger, error,
-                @"objc:scrollView.setBackgroundColor:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, scrollView, selSetScrollEnabled, 1, 0, 0, 0, 0,
-                NULL, logger, error, @"objc:setScrollEnabled:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, scrollView, selSetBounces, 1, 0, 0, 0, 0, NULL,
-                logger, error, @"objc:setBounces:") ||
-            !RCDuoRemoteMessageSelector(signer, targetThread,
-                targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, scrollView, selSetInsetBehavior, 1, 2, 0, 0, 0,
-                NULL, logger, error,
-                @"objc:setContentInsetAdjustmentBehavior:") ||
-            !RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
-                exceptionPort, pending, pendingActive, objcMsgSend, widgetView,
-                "setValue:forKey:", 2, widgetBoundsValue, frameKey, 0, 0, NULL,
-                logger, error)) {
-            if (error) *error = RCError(183,
-                @"SpringBoard could not configure the WKWebView overlay");
-            return NO;
-        }
-        if (widgetFileURL && widgetDirURL) {
-            if (!RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, widgetView, selLoadFileURL, 2,
-                    widgetFileURL, widgetDirURL, 0, 0, NULL, logger, error,
-                    @"objc:loadFileURL:allowingReadAccessToURL:")) {
-                if (error) *error = RCError(183,
-                    @"SpringBoard could not load widget.html");
-                return NO;
-            }
-        } else {
-            if (!RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, widgetView, selLoadHTML, 2,
-                    widgetHTML, 0, 0, 0, NULL, logger, error,
-                    @"objc:loadHTMLString:baseURL:")) {
-                if (error) *error = RCError(183,
-                    @"SpringBoard could not load widget HTML string");
-                return NO;
-            }
-        }
-        if (widgetsAboveIcons) {
-            if (!RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, foundView, selAddSubview, 1,
-                    widgetView, 0, 0, 0, NULL, logger, error,
-                    @"objc:addSubview:")) {
-                if (error) *error = RCError(183,
-                    @"SpringBoard could not attach widget above icons");
-                return NO;
-            }
-        } else {
-            /* Behind icons, above video wallpaper: insert widgetView at
-             * subview index 0, then move the video AVPlayerLayer back to
-             * sublayer index 0 so layer order is [video, widget, icons...]. */
-            if (!RCDuoRemoteMessageSelector(signer, targetThread,
-                    targetOriginalOptions, exceptionPort, pending,
-                    pendingActive, objcMsgSend, foundView,
-                    selInsertSubviewAtIndex, 2, widgetView, 0, 0, 0, NULL,
-                    logger, error, @"objc:insertSubview:atIndex:")) {
-                if (error) *error = RCError(183,
-                    @"SpringBoard could not insert widget behind icons");
-                return NO;
-            }
+    if (payloadDict && selObjectForKey && selCount && selObjectAtIndex) {
+        NSError *wErr = nil;
+        uint64_t kRoot = 0;
+        (void)RCDuoRemoteMessage(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, objcMsgSend, stringClass,
+            "stringWithUTF8String:", 1, buffer + offsetKeyRoot, 0, 0, 0, &kRoot,
+            logger, &wErr);
+        uint64_t widgetRoot = 0;
+        if (kRoot) {
             (void)RCDuoRemoteMessageSelector(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
-                objcMsgSend, foundLayer, selInsertSublayerAtIndex, 2, lastLayer,
-                0, 0, 0, NULL, logger, error,
-                @"objc:reinsert-video-sublayer-0");
+                objcMsgSend, payloadDict, selObjectForKey, 1, kRoot, 0, 0, 0,
+                &widgetRoot, logger, &wErr, @"objc:payload[root]");
         }
-        RCLog(logger,
-            @"RC DUO CALL widget_overlay view=0x%016llx file_loaded=%d above_icons=%d",
-            widgetView, (widgetFileURL && widgetDirURL) ? 1 : 0,
-            widgetsAboveIcons ? 1 : 0);
+        if (widgetRoot) {
+            uint64_t mutableArrayClass = 0;
+            arguments[0] = buffer + offsetMutableArrayClass;
+            (void)RCDuoRemoteDispatch(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcGetClassFn, arguments, 1, NULL, 0, &mutableArrayClass,
+                logger, &wErr, @"objc_getClass(NSMutableArray)");
+            uint64_t selCGImage = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer, offsetSelCGImage,
+                logger, &wErr, @"sel_registerName(CGImage)");
+            uint64_t selSetContents = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelSetContents, logger, &wErr,
+                @"sel_registerName(setContents:)");
+            uint64_t selSetValues = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelSetValues, logger, &wErr,
+                @"sel_registerName(setValues:)");
+            uint64_t selAddAnim = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelAddAnimation, logger, &wErr,
+                @"sel_registerName(addAnimation:forKey:)");
+            uint64_t selArray = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer, offsetSelArray,
+                logger, &wErr, @"sel_registerName(array)");
+            uint64_t selAddObject = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelAddObject, logger, &wErr,
+                @"sel_registerName(addObject:)");
+            uint64_t selInsertSublayerAtIndex = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelInsertSublayerAtIndex, logger, &wErr,
+                @"sel_registerName(insertSublayer:atIndex:)");
+            uint64_t selAddSublayer = RCDuoRemoteSelectorAtOffset(
+                signer, targetThread, targetOriginalOptions, exceptionPort,
+                pending, pendingActive, selRegisterFn, buffer,
+                offsetSelAddSublayer, logger, &wErr,
+                @"sel_registerName(addSublayer:)");
+
+            uint64_t kStatic = 0, kAnims = 0, kLayer = 0, kImage = 0;
+            uint64_t kImages = 0, kKey = 0, kAnim = 0;
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyStatic, 0, 0, 0, &kStatic, logger, &wErr);
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyAnims, 0, 0, 0, &kAnims, logger, &wErr);
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyLayer, 0, 0, 0, &kLayer, logger, &wErr);
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyImage, 0, 0, 0, &kImage, logger, &wErr);
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyImages, 0, 0, 0, &kImages, logger, &wErr);
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyKey, 0, 0, 0, &kKey, logger, &wErr);
+            (void)RCDuoRemoteMessage(signer, targetThread,
+                targetOriginalOptions, exceptionPort, pending, pendingActive,
+                objcMsgSend, stringClass, "stringWithUTF8String:", 1,
+                buffer + offsetKeyAnim, 0, 0, 0, &kAnim, logger, &wErr);
+
+            NSUInteger staticHydrated = 0, animsHydrated = 0, totalFrames = 0;
+
+            /* 1. Static sprite layers (colon, splash droplets). */
+            uint64_t staticArr = 0, staticCnt = 0;
+            if (kStatic && kLayer && kImage && selCGImage && selSetContents) {
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, payloadDict, selObjectForKey, 1,
+                    kStatic, 0, 0, 0, &staticArr, logger, &wErr,
+                    @"objc:payload[static]");
+                if (staticArr) {
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, staticArr, selCount, 0, 0,
+                        0, 0, 0, &staticCnt, logger, &wErr,
+                        @"objc:static.count");
+                }
+                NSUInteger sLim = (NSUInteger)staticCnt;
+                if (sLim > 16) sLim = 16;
+                for (NSUInteger si = 0; si < sLim; ++si) {
+                    uint64_t item = 0, lyr = 0, uiImg = 0, cg = 0;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, staticArr, selObjectAtIndex,
+                        1, si, 0, 0, 0, &item, logger, &wErr,
+                        @"objc:static[i]");
+                    if (!item) continue;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, item, selObjectForKey, 1,
+                        kLayer, 0, 0, 0, &lyr, logger, &wErr,
+                        @"objc:static.layer");
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, item, selObjectForKey, 1,
+                        kImage, 0, 0, 0, &uiImg, logger, &wErr,
+                        @"objc:static.image");
+                    if (!lyr || !uiImg) continue;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, uiImg, selCGImage, 0, 0, 0,
+                        0, 0, &cg, logger, &wErr, @"objc:uiImage.CGImage");
+                    if (cg) {
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, lyr, selSetContents, 1,
+                            cg, 0, 0, 0, NULL, logger, &wErr,
+                            @"objc:layer.setContents:");
+                        staticHydrated++;
+                    }
+                }
+            }
+
+            /* 2. Discrete CAKeyframeAnimation sprite layers (hours, mins, date). */
+            uint64_t animsArr = 0, animsCnt = 0;
+            if (kAnims && kLayer && kKey && kAnim && kImages &&
+                mutableArrayClass && selArray && selAddObject && selCGImage &&
+                selSetContents && selSetValues && selAddAnim) {
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, payloadDict, selObjectForKey, 1,
+                    kAnims, 0, 0, 0, &animsArr, logger, &wErr,
+                    @"objc:payload[anims]");
+                if (animsArr) {
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, animsArr, selCount, 0, 0, 0,
+                        0, 0, &animsCnt, logger, &wErr, @"objc:anims.count");
+                }
+                NSUInteger aLim = (NSUInteger)animsCnt;
+                if (aLim > 12) aLim = 12;
+                for (NSUInteger ai = 0; ai < aLim; ++ai) {
+                    uint64_t item = 0, lyr = 0, keyStr = 0, anim = 0, imgs = 0;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, animsArr, selObjectAtIndex,
+                        1, ai, 0, 0, 0, &item, logger, &wErr, @"objc:anims[i]");
+                    if (!item) continue;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, item, selObjectForKey, 1,
+                        kLayer, 0, 0, 0, &lyr, logger, &wErr,
+                        @"objc:anim.layer");
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, item, selObjectForKey, 1,
+                        kKey, 0, 0, 0, &keyStr, logger, &wErr,
+                        @"objc:anim.key");
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, item, selObjectForKey, 1,
+                        kAnim, 0, 0, 0, &anim, logger, &wErr,
+                        @"objc:anim.anim");
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, item, selObjectForKey, 1,
+                        kImages, 0, 0, 0, &imgs, logger, &wErr,
+                        @"objc:anim.images");
+                    if (!lyr || !keyStr || !anim || !imgs) continue;
+                    uint64_t imgCnt = 0, cgArr = 0, firstCG = 0;
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, imgs, selCount, 0, 0, 0, 0,
+                        0, &imgCnt, logger, &wErr, @"objc:imgs.count");
+                    (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending,
+                        pendingActive, objcMsgSend, mutableArrayClass, selArray,
+                        0, 0, 0, 0, 0, &cgArr, logger, &wErr,
+                        @"objc:NSMutableArray.array");
+                    if (!cgArr || !imgCnt) continue;
+                    NSUInteger fLim = (NSUInteger)imgCnt;
+                    if (fLim > 64) fLim = 64;
+                    for (NSUInteger fi = 0; fi < fLim; ++fi) {
+                        uint64_t uiImg = 0, cg = 0;
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, imgs, selObjectAtIndex,
+                            1, fi, 0, 0, 0, &uiImg, logger, &wErr,
+                            @"objc:imgs[j]");
+                        if (!uiImg) continue;
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, uiImg, selCGImage, 0, 0,
+                            0, 0, 0, &cg, logger, &wErr, @"objc:img.CGImage");
+                        if (!cg) continue;
+                        if (!firstCG) firstCG = cg;
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, cgArr, selAddObject, 1,
+                            cg, 0, 0, 0, NULL, logger, &wErr,
+                            @"objc:cgArr.addObject:");
+                        totalFrames++;
+                    }
+                    if (firstCG) {
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, lyr, selSetContents, 1,
+                            firstCG, 0, 0, 0, NULL, logger, &wErr,
+                            @"objc:animLayer.setContents:");
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, anim, selSetValues, 1,
+                            cgArr, 0, 0, 0, NULL, logger, &wErr,
+                            @"objc:anim.setValues:");
+                        (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                            targetOriginalOptions, exceptionPort, pending,
+                            pendingActive, objcMsgSend, lyr, selAddAnim, 2,
+                            anim, keyStr, 0, 0, NULL, logger, &wErr,
+                            @"objc:layer.addAnimation:forKey:");
+                        animsHydrated++;
+                    }
+                }
+            }
+
+            /* 3. Attach widgetRoot to foundLayer: index 1 (right above video
+             * AVPlayerLayer at 0, behind icons) or top if widgetsAboveIcons. */
+            if (widgetsAboveIcons && selAddSublayer) {
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, foundLayer, selAddSublayer, 1,
+                    widgetRoot, 0, 0, 0, NULL, logger, &wErr,
+                    @"objc:foundLayer.addSublayer:");
+                widgetView = widgetRoot;
+            } else if (selInsertSublayerAtIndex) {
+                (void)RCDuoRemoteMessageSelector(signer, targetThread,
+                    targetOriginalOptions, exceptionPort, pending,
+                    pendingActive, objcMsgSend, foundLayer,
+                    selInsertSublayerAtIndex, 2, widgetRoot, 1, 0, 0, NULL,
+                    logger, &wErr, @"objc:foundLayer.insertSublayer:atIndex:1");
+                widgetView = widgetRoot;
+            }
+            RCLog(logger,
+                @"RC DUO CALL native_widget root=0x%016llx static=%lu anims=%lu frames=%lu above_icons=%d",
+                widgetRoot, (unsigned long)staticHydrated,
+                (unsigned long)animsHydrated, (unsigned long)totalFrames,
+                widgetsAboveIcons ? 1 : 0);
+        }
     }
 
     RCDuoLogTiming(logger, @"wallpaper-installed");

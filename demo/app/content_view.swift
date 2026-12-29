@@ -878,8 +878,9 @@ private struct WallpaperPreviewSheet: View {
     @State private var selectedFrameRate = 0
     @State private var sourceFrameRate: Double = 0
     @State private var sourceRequiresHEVC = false
-    @AppStorage("drift_hide_dock_pill") private var hideDockPill = false
+    @AppStorage("drift_hide_dock_pill") private var hideDockPill = true
     @AppStorage("drift_widgets_above_icons") private var widgetsAboveIcons = false
+    @AppStorage("drift_mini_dock_2x2") private var miniDock2x2 = true
 
     private var effectiveLocal: LocalWallpaper? {
         if let savedLocal { return savedLocal }
@@ -1365,7 +1366,8 @@ private struct WallpaperPreviewSheet: View {
             wallpaper: wallpaper,
             includeWidgets: !WidgetStore.shared.enabledWidgets.isEmpty,
             hideDockPill: hideDockPill,
-            widgetsAboveIcons: widgetsAboveIcons
+            widgetsAboveIcons: widgetsAboveIcons,
+            miniDock2x2: miniDock2x2
         ) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = ApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }

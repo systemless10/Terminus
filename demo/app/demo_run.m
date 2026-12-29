@@ -214,11 +214,11 @@ static BOOL StartDriftVideoServer(NSString *path, NSString *widgetPath,
             char request[2048] = {0};
             ssize_t received = recv(client, request, sizeof(request) - 1, 0);
             BOOL wantsWidget = received > 0 && servedWidgetPath &&
-                strstr(request, "GET /widget.html") != NULL;
+                strstr(request, "GET /widget.caar") != NULL;
             @autoreleasepool {
                 NSString *filePath = wantsWidget ? servedWidgetPath : servedPath;
                 NSString *mime = wantsWidget
-                    ? @"text/html; charset=utf-8" : @"video/mp4";
+                    ? @"application/octet-stream" : @"video/mp4";
                 NSData *payload = [NSData dataWithContentsOfFile:filePath
                                                          options:NSDataReadingMappedIfSafe
                                                            error:nil];
@@ -253,8 +253,9 @@ static BOOL StartDriftVideoServer(NSString *path, NSString *widgetPath,
     return YES;
 }
 
-void RemoteCallRunSetup(NSString *videoPath, NSString *widgetPath,
+void RemoteCallRunSetup(NSString *videoPath, NSString *widgetArchivePath,
                         BOOL hideDockPill, BOOL widgetsAboveIcons,
+                        BOOL miniDock2x2,
                         void (^phase)(DemoPhase))
 {
     void (^report)(DemoPhase) = [phase copy];
@@ -265,7 +266,7 @@ void RemoteCallRunSetup(NSString *videoPath, NSString *widgetPath,
             if (report) report(DemoPhaseFailed);
             return;
         }
-        if (!StartDriftVideoServer(videoPath, widgetPath, &port)) {
+        if (!StartDriftVideoServer(videoPath, widgetArchivePath, &port)) {
             if (report) report(DemoPhaseFailed);
             return;
         }
@@ -276,15 +277,16 @@ void RemoteCallRunSetup(NSString *videoPath, NSString *widgetPath,
             @"http://127.0.0.1:%u/%@", port, safeName];
         setenv("DRIFT_VIDEO_URL", url.UTF8String, 1);
         setenv("DRIFT_VIDEO_FILENAME", safeName.UTF8String, 1);
-        if (widgetPath.length > 0) {
+        if (widgetArchivePath.length > 0) {
             NSString *widgetURL = [NSString stringWithFormat:
-                @"http://127.0.0.1:%u/widget.html", port];
-            setenv("DRIFT_WIDGET_URL", widgetURL.UTF8String, 1);
+                @"http://127.0.0.1:%u/widget.caar", port];
+            setenv("DRIFT_WIDGET_ARCHIVE_URL", widgetURL.UTF8String, 1);
         } else {
-            unsetenv("DRIFT_WIDGET_URL");
+            unsetenv("DRIFT_WIDGET_ARCHIVE_URL");
         }
         setenv("DRIFT_HIDE_DOCK_PILL", hideDockPill ? "1" : "0", 1);
         setenv("DRIFT_WIDGET_ABOVE_ICONS", widgetsAboveIcons ? "1" : "0", 1);
+        setenv("DRIFT_MINI_DOCK_2X2", miniDock2x2 ? "1" : "0", 1);
         RunRemoteCallFlow(report);
         StopDriftVideoServer();
     });
@@ -293,12 +295,12 @@ void RemoteCallRunSetup(NSString *videoPath, NSString *widgetPath,
 void RemoteCallRunBackdrop(NSString *videoPath, NSString *widgetPath,
                           void (^phase)(DemoPhase))
 {
-    RemoteCallRunSetup(videoPath, widgetPath, NO, NO, phase);
+    RemoteCallRunSetup(videoPath, widgetPath, NO, NO, NO, phase);
 }
 
 void RemoteCallRunVideo(NSString *videoPath, void (^phase)(DemoPhase))
 {
-    RemoteCallRunSetup(videoPath, nil, NO, NO, phase);
+    RemoteCallRunSetup(videoPath, nil, NO, NO, NO, phase);
 }
 
 NSData *DriftGunzipData(NSData *data)

@@ -1,604 +1,643 @@
-import Compression
+import CoreText
 import Foundation
+import QuartzCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
-import WebKit
 
-// MARK: - Widget Model & Store
+// MARK: - Native CoreAnimation Clock Model & Store
 
-struct HTMLWidget: Identifiable, Codable, Hashable {
-    var id: String
-    var name: String
-    var author: String?
-    var folder: String
-    var isBuiltin: Bool
-    var enabled: Bool
-    var x: Double
-    var y: Double
-    var width: Double
-    var height: Double
-    var addedAt: Date
+enum NativeDateStyle: String, Codable, CaseIterable, Identifiable {
+    case japanese
+    case english
 
-    var layoutSummary: String {
-        let px = Int((x * 100).rounded())
-        let py = Int((y * 100).rounded())
-        let pw = Int((width * 100).rounded())
-        let ph = Int((height * 100).rounded())
-        return "x \(px)% · y \(py)% · \(pw)% × \(ph)%"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .japanese: return "12月28日 · MON"
+        case .english: return "MON · DEC 28"
+        }
     }
+}
+
+struct NativeClockConfig: Codable, Equatable {
+    var enabled: Bool = true
+    /// Normalized screen center X (0..1). Defaults to Kotone v10 bottom-left lockup.
+    var x: Double = 0.369
+    /// Normalized screen center Y (0..1). Defaults to Kotone v10 bottom-dock row.
+    var y: Double = 0.889
+    /// Visual scale multiplier (1.0 = ~61 pt = 184 px @3x).
+    var scale: Double = 1.0
+    /// Upward tilt angle in degrees (+14.8 tilts upward left-to-right like キミとセミブルー).
+    var tiltDegrees: Double = 0.0
+    var fillHex: String = "#416AF8"
+    var rimHex: String = "#2240B4"
+    var showDroplets: Bool = true
+    var showDate: Bool = true
+    var dateStyle: NativeDateStyle = .japanese
+    var use24Hour: Bool = false
+
+    static let kotonePreset = NativeClockConfig()
+
+    var fillUIColor: UIColor { UIColor(driftHex: fillHex) ?? UIColor(red: 65/255, green: 106/255, blue: 248/255, alpha: 1) }
+    var rimUIColor: UIColor { UIColor(driftHex: rimHex) ?? UIColor(red: 34/255, green: 64/255, blue: 180/255, alpha: 1) }
 }
 
 @MainActor
 final class WidgetStore: ObservableObject {
     static let shared = WidgetStore()
 
-    @Published private(set) var widgets: [HTMLWidget] = []
+    @Published var config: NativeClockConfig {
+        didSet { save() }
+    }
 
-    private let widgetsDir: URL
     private let manifestURL: URL
 
-    var enabledWidgets: [HTMLWidget] {
-        widgets.filter { $0.enabled }
+    /// Compatibility shim used by WallpaperPreviewSheet in content_view.swift.
+    var enabledWidgets: [String] {
+        config.enabled ? ["native.clock"] : []
     }
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        widgetsDir = docs.appendingPathComponent("Widgets", isDirectory: true)
-        manifestURL = widgetsDir.appendingPathComponent("widgets.json")
-        try? FileManager.default.createDirectory(at: widgetsDir, withIntermediateDirectories: true)
-        load()
-        seedBuiltinsIfNeeded()
-    }
-
-    // MARK: File access
-
-    func fileURL(for widget: HTMLWidget) -> URL {
-        widgetsDir.appendingPathComponent(widget.folder, isDirectory: true)
-            .appendingPathComponent("index.html")
-    }
-
-    func html(for widget: HTMLWidget) -> String? {
-        try? String(contentsOf: fileURL(for: widget), encoding: .utf8)
-    }
-
-    // MARK: Persistence
-
-    private func load() {
-        guard let data = try? Data(contentsOf: manifestURL),
-              let decoded = try? JSONDecoder().decode([HTMLWidget].self, from: data)
-        else {
-            widgets = []
-            return
+        let dir = docs.appendingPathComponent("Widgets", isDirectory: true)
+        manifestURL = dir.appendingPathComponent("native_clock.json")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: manifestURL),
+           let decoded = try? JSONDecoder().decode(NativeClockConfig.self, from: data) {
+            config = decoded
+        } else {
+            config = .kotonePreset
         }
-        widgets = decoded
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(widgets) {
+        if let data = try? JSONEncoder().encode(config) {
             try? data.write(to: manifestURL, options: .atomic)
         }
     }
 
-    private func seedBuiltinsIfNeeded() {
-        let templates: [(String, String, String, Double, Double, Double, Double)] = [
-            ("builtin.clock", "Minimal Clock", WidgetTemplates.clock, 0.10, 0.075, 0.80, 0.22),
-            ("builtin.analog", "Analog Clock", WidgetTemplates.analog, 0.31, 0.08, 0.38, 0.22),
-            ("builtin.day", "Day Progress", WidgetTemplates.dayProgress, 0.12, 0.30, 0.76, 0.09),
+    func resetToKotonePreset() {
+        config = .kotonePreset
+    }
+}
+
+// MARK: - Hex Color Helpers
+
+extension UIColor {
+    convenience init?(driftHex: String) {
+        var cleaned = driftHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else { return nil }
+        let r = CGFloat((val >> 16) & 0xFF) / 255.0
+        let g = CGFloat((val >> 8) & 0xFF) / 255.0
+        let b = CGFloat(val & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    var driftHexString: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard getRed(&r, green: &g, blue: &b, alpha: &a) else { return "#416AF8" }
+        return String(format: "#%02X%02X%02X",
+                      Int(round(min(max(r, 0), 1) * 255)),
+                      Int(round(min(max(g, 0), 1) * 255)),
+                      Int(round(min(max(b, 0), 1) * 255)))
+    }
+}
+
+// MARK: - Bundled Font Loader (CoreText variable weight support)
+
+private enum DriftFonts {
+    private static let quicksandCG: CGFont? = loadBundledCGFont("Quicksand", ext: "ttf")
+    private static let zenMaruCG: CGFont? = loadBundledCGFont("ZenMaruGothic-Bold", ext: "ttf")
+
+    private static func loadBundledCGFont(_ name: String, ext: String) -> CGFont? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: ext),
+              let provider = CGDataProvider(url: url as CFURL),
+              let font = CGFont(provider) else { return nil }
+        return font
+    }
+
+    /// Quicksand variable font at SemiBold tube weight (620), matching the
+    /// exact stroke weight of the wallpaper's キミとセミブルー lettering.
+    static func quicksandTube(size: CGFloat, weight: Double = 620.0) -> CTFont {
+        if let cg = quicksandCG {
+            let base = CTFontCreateWithGraphicsFont(cg, size, nil, nil)
+            // 'wght' four-char code = 0x77676874
+            let axisKey = NSNumber(value: 0x77676874 as UInt32)
+            let attrs: [CFString: Any] = [
+                kCTFontVariationAttribute: [axisKey: NSNumber(value: weight)]
+            ]
+            let desc = CTFontDescriptorCreateWithAttributes(attrs as CFDictionary)
+            return CTFontCreateCopyWithAttributes(base, size, nil, desc)
+        }
+        let sys = UIFont.systemFont(ofSize: size, weight: .semibold)
+        if let rounded = sys.fontDescriptor.withDesign(.rounded) {
+            return UIFont(descriptor: rounded, size: size) as CTFont
+        }
+        return sys as CTFont
+    }
+
+    static func zenMaruBold(size: CGFloat) -> CTFont {
+        if let cg = zenMaruCG {
+            return CTFontCreateWithGraphicsFont(cg, size, nil, nil)
+        }
+        let sys = UIFont.systemFont(ofSize: size, weight: .bold)
+        if let rounded = sys.fontDescriptor.withDesign(.rounded) {
+            return UIFont(descriptor: rounded, size: size) as CTFont
+        }
+        return sys as CTFont
+    }
+}
+
+// MARK: - Native CoreAnimation Sprite Renderer & Archive Builder
+
+enum NativeClockRenderer {
+
+    private static func makeLine(_ text: String, font: CTFont, tracking: CGFloat) -> CTLine {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .kern: tracking,
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
         ]
-        var changed = false
-        for (id, name, html, x, y, w, h) in templates {
-            let folder = id
-            let dir = widgetsDir.appendingPathComponent(folder, isDirectory: true)
-            let file = dir.appendingPathComponent("index.html")
-            if !FileManager.default.fileExists(atPath: file.path) {
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? html.write(to: file, atomically: true, encoding: .utf8)
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        return CTLineCreateWithAttributedString(attrStr)
+    }
+
+    private static func drawOutlinedLine(_ line: CTLine,
+                                         in ctx: CGContext,
+                                         originX: CGFloat,
+                                         baselineYFromBottom: CGFloat,
+                                         fill: UIColor,
+                                         rim: UIColor,
+                                         rimWidth: CGFloat) {
+        // Pass 1: Rounded outer rim stroke (2x width; fill covers inner half).
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(rimWidth * 2.0)
+        ctx.setStrokeColor(rim.cgColor)
+        ctx.setTextDrawingMode(.stroke)
+        ctx.textPosition = CGPoint(x: originX, y: baselineYFromBottom)
+        CTLineDraw(line, ctx)
+
+        // Pass 2: Crisp solid fill directly on top (zero fuzzy glow).
+        ctx.setFillColor(fill.cgColor)
+        ctx.setTextDrawingMode(.fill)
+        ctx.textPosition = CGPoint(x: originX, y: baselineYFromBottom)
+        CTLineDraw(line, ctx)
+    }
+
+    private static func drawDropletPair(in ctx: CGContext,
+                                        x: CGFloat,
+                                        y: CGFloat,
+                                        rBig: CGFloat,
+                                        angleDeg: CGFloat,
+                                        fill: UIColor,
+                                        rim: UIColor,
+                                        rimWidth: CGFloat) {
+        let rad = angleDeg * .pi / 180.0
+        let dist = rBig * 2.3
+        let rSm = rBig * 0.46
+        let sx = x + cos(rad) * dist
+        let sy = y + sin(rad) * dist
+
+        let rects = [
+            CGRect(x: x - rBig, y: y - rBig, width: rBig * 2, height: rBig * 2),
+            CGRect(x: sx - rSm, y: sy - rSm, width: rSm * 2, height: rSm * 2),
+        ]
+        ctx.setLineWidth(rimWidth * 2.0)
+        ctx.setStrokeColor(rim.cgColor)
+        for r in rects { ctx.strokeEllipse(in: r) }
+        ctx.setFillColor(fill.cgColor)
+        for r in rects { ctx.fillEllipse(in: r) }
+    }
+
+    private static func renderTextSprite(_ text: String,
+                                         font: CTFont,
+                                         tracking: CGFloat,
+                                         size: CGSize,
+                                         scale: CGFloat,
+                                         align: NSTextAlignment,
+                                         verticalOffset: CGFloat = 0,
+                                         fill: UIColor,
+                                         rim: UIColor,
+                                         rimWidth: CGFloat) -> UIImage {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = scale
+        fmt.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: fmt)
+        return renderer.image { uiCtx in
+            let ctx = uiCtx.cgContext
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textMatrix = .identity
+
+            let line = makeLine(text, font: font, tracking: tracking)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let lineW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            let capH = CTFontGetCapHeight(font)
+
+            let originX: CGFloat
+            switch align {
+            case .right:
+                originX = size.width - lineW - rimWidth - 3.0
+            case .left:
+                originX = rimWidth + 3.0
+            default:
+                originX = (size.width - lineW) / 2.0
             }
-            if !widgets.contains(where: { $0.id == id }) {
-                widgets.append(HTMLWidget(
-                    id: id, name: name, author: "Built-in", folder: folder,
-                    isBuiltin: true, enabled: false, x: x, y: y,
-                    width: w, height: h, addedAt: Date()
-                ))
-                changed = true
+            // Center cap height vertically inside sprite box.
+            let baselineY = (size.height - capH) / 2.0 - verticalOffset
+            drawOutlinedLine(line, in: ctx, originX: originX,
+                             baselineYFromBottom: baselineY,
+                             fill: fill, rim: rim, rimWidth: rimWidth)
+            ctx.restoreGState()
+        }
+    }
+
+    private static func renderStaticColonAndDroplets(clockFont: CTFont,
+                                                     boxSize: CGSize,
+                                                     clockCenterY: CGFloat,
+                                                     colonCenterX: CGFloat,
+                                                     clockHalfW: CGFloat,
+                                                     scale: CGFloat,
+                                                     showDroplets: Bool,
+                                                     fill: UIColor,
+                                                     rim: UIColor,
+                                                     rimWidth: CGFloat,
+                                                     sizeMult: CGFloat) -> UIImage {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = scale
+        fmt.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: boxSize, format: fmt)
+        return renderer.image { uiCtx in
+            let ctx = uiCtx.cgContext
+            // Draw droplets in standard UIKit top-down coordinates first.
+            if showDroplets {
+                let lx = colonCenterX - clockHalfW
+                let rx = colonCenterX + clockHalfW
+                let s = sizeMult
+                drawDropletPair(in: ctx, x: lx - 8 * s, y: clockCenterY - 19 * s,
+                                rBig: 3.1 * s, angleDeg: -142,
+                                fill: fill, rim: rim, rimWidth: rimWidth)
+                drawDropletPair(in: ctx, x: rx + 8 * s, y: clockCenterY - 19 * s,
+                                rBig: 2.9 * s, angleDeg: -32,
+                                fill: fill, rim: rim, rimWidth: rimWidth)
+                drawDropletPair(in: ctx, x: lx - 5 * s, y: clockCenterY + 20 * s,
+                                rBig: 2.5 * s, angleDeg: 152,
+                                fill: fill, rim: rim, rimWidth: rimWidth)
             }
-        }
-        if changed { save() }
-    }
 
-    // MARK: Mutations
+            // Draw optically centered ":" in flipped CoreText coordinates.
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: boxSize.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textMatrix = .identity
 
-    func updateWidget(id: String, _ mutate: (inout HTMLWidget) -> Void) {
-        guard let index = widgets.firstIndex(where: { $0.id == id }) else { return }
-        var updated = widgets
-        mutate(&updated[index])
-        widgets = updated
-        save()
-    }
-
-    func setEnabled(_ id: String, _ enabled: Bool) {
-        updateWidget(id: id) { $0.enabled = enabled }
-    }
-
-    func updateLayout(id: String, x: Double? = nil, y: Double? = nil,
-                      width: Double? = nil, height: Double? = nil) {
-        updateWidget(id: id) { widget in
-            if let x { widget.x = min(max(x, 0), 0.95) }
-            if let y { widget.y = min(max(y, 0), 0.95) }
-            if let width { widget.width = min(max(width, 0.05), 1.0) }
-            if let height { widget.height = min(max(height, 0.03), 1.0) }
+            let line = makeLine(":", font: clockFont, tracking: 0)
+            let lineW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let capH = CTFontGetCapHeight(clockFont)
+            let originX = colonCenterX - lineW / 2.0
+            // Raise colon slightly (~5.5% of font size) for optical balance.
+            let colonLift = CTFontGetSize(clockFont) * 0.055
+            let baselineY = (boxSize.height - clockCenterY) - capH / 2.0 + colonLift
+            drawOutlinedLine(line, in: ctx, originX: originX,
+                             baselineYFromBottom: baselineY,
+                             fill: fill, rim: rim, rimWidth: rimWidth)
+            ctx.restoreGState()
         }
     }
 
-    func delete(_ widget: HTMLWidget) {
-        guard !widget.isBuiltin else { return }
-        let dir = widgetsDir.appendingPathComponent(widget.folder, isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
-        widgets.removeAll { $0.id == widget.id }
-        save()
+    static func formatDate(_ date: Date, style: NativeDateStyle) -> String {
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.month, .day, .weekday], from: date)
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        let weekdays = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+        let wd = weekdays[max(0, min(6, (comps.weekday ?? 1) - 1))]
+        switch style {
+        case .japanese:
+            return "\(m)月\(d)日 · \(wd)"
+        case .english:
+            let months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                          "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+            let mon = months[max(0, min(11, m - 1))]
+            return "\(wd) · \(mon) \(d)"
+        }
     }
 
-    func importHTMLFile(from sourceURL: URL) throws -> HTMLWidget {
-        guard let data = try? Data(contentsOf: sourceURL),
-              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
-        else {
-            throw NSError(domain: "DriftWidgets", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Could not read the selected HTML file."
-            ])
-        }
-        let inlined = HTMLInliner.inlineHTML(html, basePath: sourceURL.lastPathComponent, files: [:])
-        let name = sourceURL.deletingPathExtension().lastPathComponent
-        return try storeImportedWidget(html: inlined, name: name, author: nil)
-    }
+    /// Creates a live preview image of the configured clock at the current time.
+    static func renderLivePreviewImage(config: NativeClockConfig,
+                                       now: Date = Date(),
+                                       scale: CGFloat = UIScreen.main.scale) -> UIImage {
+        let s = CGFloat(config.scale)
+        let clockSize = 61.3 * s
+        let dateSize = 13.3 * s
+        let boxSize = CGSize(width: 210 * s, height: 112 * s)
+        let clockCenterY = 44 * s
+        let clockFont = DriftFonts.quicksandTube(size: clockSize, weight: 620)
+        let dateFont = DriftFonts.zenMaruBold(size: dateSize)
+        let fill = config.fillUIColor
+        let rim = config.rimUIColor
+        let clockRim = max(1.1, 1.65 * s)
+        let dateRim = max(0.75, 1.0 * s)
 
-    func importZipFile(from sourceURL: URL) throws -> HTMLWidget {
-        let data = try Data(contentsOf: sourceURL)
-        let files = try MiniZip.unzip(data)
-        let htmlPaths = files.keys.filter { $0.lowercased().hasSuffix(".html") || $0.lowercased().hasSuffix(".htm") }
-        guard !htmlPaths.isEmpty else {
-            throw NSError(domain: "DriftWidgets", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "This ZIP does not contain an HTML widget."
-            ])
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.hour, .minute], from: now)
+        let rawH = comps.hour ?? 10
+        let rawM = comps.minute ?? 42
+        let hStr: String
+        if config.use24Hour {
+            hStr = String(format: "%02d", rawH)
+        } else {
+            let h12 = rawH % 12
+            hStr = "\(h12 == 0 ? 12 : h12)"
         }
-        let mainPath = htmlPaths.sorted { lhs, rhs in
-            let lIndex = lhs.lowercased().hasSuffix("index.html") ? 0 : 1
-            let rIndex = rhs.lowercased().hasSuffix("index.html") ? 0 : 1
-            if lIndex != rIndex { return lIndex < rIndex }
-            let lDepth = lhs.split(separator: "/").count
-            let rDepth = rhs.split(separator: "/").count
-            if lDepth != rDepth { return lDepth < rDepth }
-            return lhs.count < rhs.count
-        }[0]
-        guard let mainData = files[mainPath],
-              let html = String(data: mainData, encoding: .utf8) ?? String(data: mainData, encoding: .isoLatin1)
-        else {
-            throw NSError(domain: "DriftWidgets", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "The widget HTML could not be decoded."
-            ])
-        }
-        let inlined = HTMLInliner.inlineHTML(html, basePath: mainPath, files: files)
-        var name = sourceURL.deletingPathExtension().lastPathComponent
-        if name.isEmpty { name = "Imported Widget" }
-        return try storeImportedWidget(html: inlined, name: name, author: "Imported")
-    }
+        let m1Str = "\(rawM / 10)"
+        let m0Str = "\(rawM % 10)"
 
-    private func storeImportedWidget(html: String, name: String, author: String?) throws -> HTMLWidget {
-        let id = UUID().uuidString
-        let folder = "widget-\(id.prefix(8))"
-        let dir = widgetsDir.appendingPathComponent(folder, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try html.write(to: dir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
-        let widget = HTMLWidget(
-            id: id,
-            name: String(name.prefix(60)),
-            author: author,
-            folder: folder,
-            isBuiltin: false,
-            enabled: true,
-            x: 0.08, y: 0.08, width: 0.84, height: 0.26,
-            addedAt: Date()
+        let colonX = boxSize.width * 0.5
+        let digitH = clockSize * 1.15
+        let hourW = clockSize * 1.28
+        let minW = clockSize * 0.68
+        let colonGap = clockSize * 0.14
+
+        let staticImg = renderStaticColonAndDroplets(
+            clockFont: clockFont, boxSize: boxSize, clockCenterY: clockCenterY,
+            colonCenterX: colonX, clockHalfW: clockSize * 1.24, scale: scale,
+            showDroplets: config.showDroplets, fill: fill, rim: rim,
+            rimWidth: clockRim, sizeMult: s
         )
-        widgets.insert(widget, at: 0)
-        save()
-        return widget
-    }
+        let hImg = renderTextSprite(hStr, font: clockFont, tracking: -1.3 * s,
+                                    size: CGSize(width: hourW, height: digitH),
+                                    scale: scale, align: .right,
+                                    fill: fill, rim: rim, rimWidth: clockRim)
+        let m1Img = renderTextSprite(m1Str, font: clockFont, tracking: 0,
+                                     size: CGSize(width: minW, height: digitH),
+                                     scale: scale, align: .center,
+                                     fill: fill, rim: rim, rimWidth: clockRim)
+        let m0Img = renderTextSprite(m0Str, font: clockFont, tracking: 0,
+                                     size: CGSize(width: minW, height: digitH),
+                                     scale: scale, align: .center,
+                                     fill: fill, rim: rim, rimWidth: clockRim)
 
-    // MARK: Combined overlay HTML (one WKWebView, all selected widgets as CSS-positioned iframes)
-
-    func combinedHTML(for selected: [HTMLWidget]) -> String {
-        var frames: [String] = []
-        for widget in selected {
-            guard let html = html(for: widget), !html.isEmpty else { continue }
-            let escaped = html
-                .replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "\"", with: "&quot;")
-            let left = widget.x * 100
-            let top = widget.y * 100
-            let width = widget.width * 100
-            let height = widget.height * 100
-            frames.append("""
-            <iframe allowtransparency="true" style="position:absolute;left:\(left)%;top:\(top)%;width:\(width)%;height:\(height)%;border:0;background:transparent;overflow:hidden;pointer-events:none;" srcdoc="\(escaped)"></iframe>
-            """)
-        }
-        guard !frames.isEmpty else { return "" }
-        return """
-        <!doctype html>
-        <html>
-        <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-        <style>
-        html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;background-color:transparent!important;color-scheme:dark;overflow:hidden;-webkit-user-select:none;user-select:none;}
-        iframe{border:0;background:transparent!important;background-color:transparent!important;}
-        </style>
-        </head>
-        <body>
-        \(frames.joined(separator: "\n"))
-        </body>
-        </html>
-        """
-    }
-}
-
-// MARK: - Built-in widget templates
-
-private enum WidgetTemplates {
-    static let clock = #"""
-    <!doctype html>
-    <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <style>
-    html,body{margin:0;height:100%;background:transparent;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#fff;}
-    .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-shadow:0 2px 14px rgba(0,0,0,.42);}
-    .time{font-size:min(20vw,84px);font-weight:600;letter-spacing:-2.5px;line-height:1;}
-    .date{font-size:min(4vw,16px);font-weight:500;letter-spacing:.2px;opacity:.88;margin-top:7px;}
-    </style></head>
-    <body><div class="wrap"><div class="time" id="t"></div><div class="date" id="d"></div></div>
-    <script>
-    function tick(){var n=new Date();document.getElementById('t').textContent=n.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});document.getElementById('d').textContent=n.toLocaleDateString([], {weekday:'long',month:'long',day:'numeric'});}
-    tick();setInterval(tick,1000);
-    </script></body></html>
-    """#
-
-    static let analog = #"""
-    <!doctype html>
-    <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <style>
-    html,body{margin:0;height:100%;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}
-    svg{width:100%;height:100%;filter:drop-shadow(0 3px 10px rgba(0,0,0,.4));}
-    .face{fill:rgba(255,255,255,.10);stroke:rgba(255,255,255,.55);stroke-width:2;}
-    .hand{stroke:#fff;stroke-linecap:round;}
-    .tick{stroke:rgba(255,255,255,.55);stroke-width:1.5;}
-    </style></head>
-    <body>
-    <svg viewBox="0 0 200 200">
-      <circle class="face" cx="100" cy="100" r="88"/>
-      <g id="ticks"></g>
-      <line class="hand" id="h" x1="100" y1="100" x2="100" y2="56" stroke-width="7"/>
-      <line class="hand" id="m" x1="100" y1="100" x2="100" y2="34" stroke-width="5"/>
-      <line class="hand" id="s" x1="100" y1="108" x2="100" y2="28" stroke-width="2" stroke="#ff453a"/>
-      <circle cx="100" cy="100" r="5" fill="#fff"/>
-    </svg>
-    <script>
-    (function(){
-      var g=document.getElementById('ticks');
-      for(var i=0;i<12;i++){
-        var a=i*Math.PI/6, r1=i%3===0?76:82, r2=88;
-        var l=document.createElementNS('http://www.w3.org/2000/svg','line');
-        l.setAttribute('class','tick');
-        l.setAttribute('x1',100+Math.sin(a)*r1);l.setAttribute('y1',100-Math.cos(a)*r1);
-        l.setAttribute('x2',100+Math.sin(a)*r2);l.setAttribute('y2',100-Math.cos(a)*r2);
-        g.appendChild(l);
-      }
-      function tick(){
-        var n=new Date(), ms=n.getMilliseconds();
-        var sec=(n.getSeconds()+ms/1000)*6, min=(n.getMinutes()+n.getSeconds()/60)*6, hr=(n.getHours()%12+n.getMinutes()/60)*30;
-        document.getElementById('s').setAttribute('transform','rotate('+sec+' 100 100)');
-        document.getElementById('m').setAttribute('transform','rotate('+min+' 100 100)');
-        document.getElementById('h').setAttribute('transform','rotate('+hr+' 100 100)');
-        requestAnimationFrame(tick);
-      }
-      tick();
-    })();
-    </script></body></html>
-    """#
-
-    static let dayProgress = #"""
-    <!doctype html>
-    <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <style>
-    html,body{margin:0;height:100%;background:transparent;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#fff;}
-    .wrap{height:100%;display:flex;flex-direction:column;justify-content:center;padding:0 4px;box-sizing:border-box;text-shadow:0 1px 8px rgba(0,0,0,.45);}
-    .row{display:flex;justify-content:space-between;font-size:min(3.2vw,13px);font-weight:600;opacity:.9;margin-bottom:7px;}
-    .track{height:min(2.4vw,9px);border-radius:99px;background:rgba(255,255,255,.18);overflow:hidden;backdrop-filter:blur(12px);}
-    .fill{height:100%;width:0%;border-radius:99px;background:linear-gradient(90deg,#5ac8fa,#ffffff);transition:width .6s ease;}
-    </style></head>
-    <body><div class="wrap"><div class="row"><span id="l">Day</span><span id="p">0%</span></div><div class="track"><div class="fill" id="f"></div></div></div>
-    <script>
-    function tick(){var n=new Date();var mins=n.getHours()*60+n.getMinutes();var pct=Math.max(0,Math.min(100,mins/1440*100));document.getElementById('f').style.width=pct+'%';document.getElementById('p').textContent=Math.round(pct)+'%';}
-    tick();setInterval(tick,30000);
-    </script></body></html>
-    """#
-}
-
-// MARK: - Minimal ZIP reader (store/deflate)
-
-private enum MiniZipError: Error {
-    case invalidArchive
-}
-
-private enum MiniZip {
-    private static func u16(_ b: [UInt8], _ o: Int) -> Int? {
-        guard o >= 0, o + 2 <= b.count else { return nil }
-        return Int(b[o]) | (Int(b[o + 1]) << 8)
-    }
-
-    private static func u32(_ b: [UInt8], _ o: Int) -> Int? {
-        guard o >= 0, o + 4 <= b.count else { return nil }
-        return Int(b[o]) | (Int(b[o + 1]) << 8) | (Int(b[o + 2]) << 16) | (Int(b[o + 3]) << 24)
-    }
-
-    static func unzip(_ data: Data) throws -> [String: Data] {
-        let b = [UInt8](data)
-        guard b.count >= 22 else { throw MiniZipError.invalidArchive }
-        var eocd = -1
-        let minPos = max(0, b.count - 22 - 65535)
-        var i = b.count - 22
-        while i >= minPos {
-            if b[i] == 0x50, b[i + 1] == 0x4b, b[i + 2] == 0x05, b[i + 3] == 0x06 {
-                eocd = i
-                break
-            }
-            i -= 1
-        }
-        guard eocd >= 0,
-              let entries = u16(b, eocd + 10),
-              let cdOffset = u32(b, eocd + 16)
-        else { throw MiniZipError.invalidArchive }
-
-        var files: [String: Data] = [:]
-        var p = cdOffset
-        for _ in 0..<entries {
-            guard p + 46 <= b.count,
-                  b[p] == 0x50, b[p + 1] == 0x4b, b[p + 2] == 0x01, b[p + 3] == 0x02,
-                  let method = u16(b, p + 10),
-                  let compSize = u32(b, p + 20),
-                  let uncompSize = u32(b, p + 24),
-                  let nameLen = u16(b, p + 28),
-                  let extraLen = u16(b, p + 30),
-                  let commentLen = u16(b, p + 32),
-                  let localOffset = u32(b, p + 42),
-                  p + 46 + nameLen <= b.count
-            else { throw MiniZipError.invalidArchive }
-            let name = String(decoding: b[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self)
-            p += 46 + nameLen + extraLen + commentLen
-            if name.hasSuffix("/") { continue }
-            guard localOffset + 30 <= b.count,
-                  b[localOffset] == 0x50, b[localOffset + 1] == 0x4b,
-                  b[localOffset + 2] == 0x03, b[localOffset + 3] == 0x04,
-                  let lName = u16(b, localOffset + 26),
-                  let lExtra = u16(b, localOffset + 28)
-            else { continue }
-            let start = localOffset + 30 + lName + lExtra
-            guard start >= 0, start + compSize <= b.count else { continue }
-            let compressed = Data(b[start..<(start + compSize)])
-            let output: Data?
-            if method == 0 {
-                output = compressed
-            } else if method == 8 {
-                output = inflateRaw(compressed, expected: uncompSize)
-            } else {
-                output = nil
-            }
-            if let output { files[name] = output }
-        }
-        return files
-    }
-
-    private static func inflateRaw(_ data: Data, expected: Int) -> Data? {
-        if data.isEmpty { return Data() }
-        let capacity = max(expected, 1)
-        var out = [UInt8](repeating: 0, count: capacity)
-        let decoded: Int = data.withUnsafeBytes { srcRaw in
-            out.withUnsafeMutableBytes { dstRaw in
-                guard let src = srcRaw.bindMemory(to: UInt8.self).baseAddress,
-                      let dst = dstRaw.bindMemory(to: UInt8.self).baseAddress
-                else { return 0 }
-                return compression_decode_buffer(dst, capacity, src, data.count, nil, COMPRESSION_ZLIB)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = scale
+        fmt.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: boxSize, format: fmt)
+        return renderer.image { _ in
+            staticImg.draw(in: CGRect(origin: .zero, size: boxSize))
+            hImg.draw(in: CGRect(x: colonX - colonGap - hourW,
+                                 y: clockCenterY - digitH / 2.0,
+                                 width: hourW, height: digitH))
+            let mStep = clockSize * 0.57
+            m1Img.draw(in: CGRect(x: colonX + colonGap - (minW - mStep) / 2.0,
+                                  y: clockCenterY - digitH / 2.0,
+                                  width: minW, height: digitH))
+            m0Img.draw(in: CGRect(x: colonX + colonGap + mStep - (minW - mStep) / 2.0,
+                                  y: clockCenterY - digitH / 2.0,
+                                  width: minW, height: digitH))
+            if config.showDate {
+                let dStr = formatDate(now, style: config.dateStyle)
+                let dBox = CGSize(width: boxSize.width, height: 26 * s)
+                let dImg = renderTextSprite(dStr, font: dateFont, tracking: 0.85 * s,
+                                            size: dBox, scale: scale, align: .center,
+                                            fill: fill, rim: rim, rimWidth: dateRim)
+                dImg.draw(in: CGRect(x: 0, y: clockCenterY + 41 * s - dBox.height / 2.0,
+                                     width: dBox.width, height: dBox.height))
             }
         }
-        guard decoded > 0 else { return expected == 0 ? Data() : nil }
-        return Data(out.prefix(decoded))
     }
-}
 
-// MARK: - HTML asset inliner
+    private static func makeDiscreteAnimation(duration: CFTimeInterval,
+                                              elapsedInCycle: CFTimeInterval,
+                                              nowMedia: CFTimeInterval) -> CAKeyframeAnimation {
+        let anim = CAKeyframeAnimation(keyPath: "contents")
+        anim.calculationMode = .discrete
+        anim.duration = duration
+        anim.repeatCount = .greatestFiniteMagnitude
+        anim.isRemovedOnCompletion = false
+        anim.fillMode = .both
 
-private enum HTMLInliner {
-    static func inlineHTML(_ html: String, basePath: String, files: [String: Data]) -> String {
-        let baseDir = directory(of: basePath)
-        var result = html
-
-        // Inline local stylesheets first so their CSS url(...) assets can be resolved.
-        result = replace(pattern: "(?is)<link\\b[^>]*>", in: result) { full, _ in
-            guard let href = attribute("href", in: full) else { return full }
-            let lower = full.lowercased()
-            let hrefLower = href.lowercased()
-            guard lower.contains("stylesheet") || hrefLower.hasSuffix(".css") else { return full }
-            guard let data = lookup(href, baseDir: baseDir, files: files),
-                  let css = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
-            else { return full }
-            let cssDir = directory(of: resolve(href, baseDir: baseDir))
-            let inlined = inlineCSS(css, baseDir: cssDir, files: files)
-            let media = attribute("media", in: full).map { " media=\"\($0)\"" } ?? ""
-            return "<style\(media)>\(inlined)</style>"
+        // Anchor animation to absolute CACurrentMediaTime() so transfer delay
+        // between Drift and SpringBoard introduces zero clock drift.
+        if nowMedia > elapsedInCycle + 1.0 {
+            anim.beginTime = nowMedia - elapsedInCycle
+            anim.timeOffset = 0
+        } else {
+            anim.beginTime = 0.001
+            anim.timeOffset = elapsedInCycle - nowMedia + 0.001
         }
+        return anim
+    }
 
-        result = replace(pattern: "(?is)<script\\b([^>]*?)\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']([^>]*)>\\s*</script>", in: result) { full, groups in
-            let src = groups.count > 1 ? groups[1] : ""
-            guard let data = lookup(src, baseDir: baseDir, files: files),
-                  let js = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
-            else { return full }
-            let before = groups.count > 0 ? groups[0] : ""
-            let after = groups.count > 2 ? groups[2] : ""
-            let type = attribute("type", in: "<script \(before) \(after)>").map { " type=\"\($0)\"" } ?? ""
-            return "<script\(type)>\(js)</script>"
-        }
+    /// Builds the NSKeyedArchiver binary payload (widget.caar) containing:
+    /// - Mini-dock layout insets & icon scale (for SBDockIconListView 2x2 mode)
+    /// - Native CALayer tree + CAKeyframeAnimations + 3x UIImage sprites (zero WebKit)
+    static func writeArchive(to url: URL,
+                             config: NativeClockConfig,
+                             includeClock: Bool,
+                             miniDock2x2: Bool,
+                             screenBounds: CGRect = UIScreen.main.bounds,
+                             screenScale: CGFloat = UIScreen.main.scale) throws {
+        let screenW = screenBounds.width
+        let screenH = screenBounds.height
 
-        result = replace(pattern: "(?is)<img\\b[^>]*>", in: result) { full, _ in
-            guard let src = attribute("src", in: full) else { return full }
-            guard let data = lookup(src, baseDir: baseDir, files: files) else { return full }
-            let uri = "data:\(mimeType(for: src));base64,\(data.base64EncodedString())"
-            return replace(pattern: "(?i)\\bsrc\\s*=\\s*([\"']).*?\\1", in: full) { _, _ in
-                "src=\"\(uri)\""
+        // 2x2 mini-dock insets matching v10 bottom-right lockup (~x=750..1000 px on 1206w).
+        let leftInset = round(screenW * 0.622)
+        let rightInset = round(screenW * 0.171)
+        let miniInsets = UIEdgeInsets(top: 2, left: leftInset, bottom: 14, right: rightInset)
+
+        let payload = NSMutableDictionary()
+        payload["miniDockInsets"] = NSValue(uiEdgeInsets: miniInsets)
+        payload["miniDockScale"] = NSNumber(value: 0.64 as Double)
+        payload["normalDockScale"] = NSNumber(value: 1.0 as Double)
+
+        if includeClock {
+            let s = CGFloat(config.scale)
+            let clockSize = 61.3 * s
+            let dateSize = 13.3 * s
+            let boxSize = CGSize(width: 210 * s, height: 112 * s)
+            let clockCenterY = 44 * s
+            let clockFont = DriftFonts.quicksandTube(size: clockSize, weight: 620)
+            let dateFont = DriftFonts.zenMaruBold(size: dateSize)
+            let fill = config.fillUIColor
+            let rim = config.rimUIColor
+            let clockRim = max(1.1, 1.65 * s)
+            let dateRim = max(0.75, 1.0 * s)
+
+            let rootLayer = CALayer()
+            rootLayer.name = "DriftWidgetLayer"
+            rootLayer.bounds = CGRect(origin: .zero, size: boxSize)
+            rootLayer.position = CGPoint(x: CGFloat(config.x) * screenW,
+                                         y: CGFloat(config.y) * screenH)
+            rootLayer.contentsScale = screenScale
+            rootLayer.allowsEdgeAntialiasing = true
+            if abs(config.tiltDegrees) > 0.05 {
+                // Negative Z-rotation in UIKit coordinates tilts upward left-to-right.
+                let rad = CGFloat(-config.tiltDegrees * .pi / 180.0)
+                rootLayer.transform = CATransform3DMakeRotation(rad, 0, 0, 1)
             }
-        }
 
-        return result
-    }
+            let colonX = boxSize.width * 0.5
+            let digitH = clockSize * 1.15
+            let hourW = clockSize * 1.28
+            let minW = clockSize * 0.68
+            let colonGap = clockSize * 0.14
+            let mStep = clockSize * 0.57
 
-    private static func inlineCSS(_ css: String, baseDir: String, files: [String: Data]) -> String {
-        replace(pattern: "(?i)url\\(\\s*(['\"]?)([^'\"\\)]+)\\1\\s*\\)", in: css) { full, groups in
-            let raw = groups.count > 1 ? groups[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let lower = raw.lowercased()
-            if raw.isEmpty || lower.hasPrefix("data:") || lower.hasPrefix("http://") ||
-                lower.hasPrefix("https://") || lower.hasPrefix("//") || lower.hasPrefix("#") {
-                return full
+            // 1. Static colon + droplets layer
+            let staticLayer = CALayer()
+            staticLayer.frame = CGRect(origin: .zero, size: boxSize)
+            staticLayer.contentsScale = screenScale
+            staticLayer.contentsGravity = .resizeAspect
+            staticLayer.allowsEdgeAntialiasing = true
+            rootLayer.addSublayer(staticLayer)
+
+            let staticImg = renderStaticColonAndDroplets(
+                clockFont: clockFont, boxSize: boxSize, clockCenterY: clockCenterY,
+                colonCenterX: colonX, clockHalfW: clockSize * 1.24, scale: screenScale,
+                showDroplets: config.showDroplets, fill: fill, rim: rim,
+                rimWidth: clockRim, sizeMult: s
+            )
+
+            // 2. Compute exact local time relative to today's local midnight
+            let now = Date()
+            let nowMedia = CACurrentMediaTime()
+            let cal = Calendar.current
+            let comps = cal.dateComponents([.hour, .minute, .second, .nanosecond], from: now)
+            let secSinceMidnight = Double((comps.hour ?? 0) * 3600 +
+                                          (comps.minute ?? 0) * 60 +
+                                          (comps.second ?? 0)) +
+                                   Double(comps.nanosecond ?? 0) / 1_000_000_000.0
+
+            // 3. Hours layer (12 frames for 12h, 24 frames for 24h)
+            let hoursLayer = CALayer()
+            hoursLayer.frame = CGRect(x: colonX - colonGap - hourW,
+                                      y: clockCenterY - digitH / 2.0,
+                                      width: hourW, height: digitH)
+            hoursLayer.contentsScale = screenScale
+            hoursLayer.contentsGravity = .resizeAspect
+            hoursLayer.allowsEdgeAntialiasing = true
+            rootLayer.addSublayer(hoursLayer)
+
+            let hourLabels: [String] = config.use24Hour
+                ? (0..<24).map { String(format: "%02d", $0) }
+                : ["12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]
+            let hourImages = hourLabels.map {
+                renderTextSprite($0, font: clockFont, tracking: -1.3 * s,
+                                 size: CGSize(width: hourW, height: digitH),
+                                 scale: screenScale, align: .right,
+                                 fill: fill, rim: rim, rimWidth: clockRim)
             }
-            guard let data = lookup(raw, baseDir: baseDir, files: files) else { return full }
-            return "url(\"data:\(mimeType(for: raw));base64,\(data.base64EncodedString())\")"
-        }
-    }
+            let hourDuration: CFTimeInterval = config.use24Hour ? 86400.0 : 43200.0
+            let hourAnim = makeDiscreteAnimation(
+                duration: hourDuration,
+                elapsedInCycle: secSinceMidnight.truncatingRemainder(dividingBy: hourDuration),
+                nowMedia: nowMedia
+            )
 
-    private static func attribute(_ name: String, in tag: String) -> String? {
-        let pattern = "(?i)\\b\(name)\\s*=\\s*([\"'])(.*?)\\1"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: tag, range: NSRange(location: 0, length: (tag as NSString).length)),
-              match.numberOfRanges > 2,
-              let range = Range(match.range(at: 2), in: tag)
-        else { return nil }
-        return String(tag[range])
-    }
+            // 4. Minutes tens layer (0..5, 3600s cycle)
+            let minTensLayer = CALayer()
+            minTensLayer.frame = CGRect(x: colonX + colonGap - (minW - mStep) / 2.0,
+                                        y: clockCenterY - digitH / 2.0,
+                                        width: minW, height: digitH)
+            minTensLayer.contentsScale = screenScale
+            minTensLayer.contentsGravity = .resizeAspect
+            minTensLayer.allowsEdgeAntialiasing = true
+            rootLayer.addSublayer(minTensLayer)
 
-    private static func replace(pattern: String, in text: String,
-                                transform: (String, [String]) -> String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        var result = text
-        for match in matches.reversed() {
-            let full = ns.substring(with: match.range)
-            var groups: [String] = []
-            if match.numberOfRanges > 1 {
-                for idx in 1..<match.numberOfRanges {
-                    let r = match.range(at: idx)
-                    groups.append(r.location == NSNotFound ? "" : ns.substring(with: r))
+            let minTensImages = (0..<6).map {
+                renderTextSprite("\($0)", font: clockFont, tracking: 0,
+                                 size: CGSize(width: minW, height: digitH),
+                                 scale: screenScale, align: .center,
+                                 fill: fill, rim: rim, rimWidth: clockRim)
+            }
+            let minTensAnim = makeDiscreteAnimation(
+                duration: 3600.0,
+                elapsedInCycle: secSinceMidnight.truncatingRemainder(dividingBy: 3600.0),
+                nowMedia: nowMedia
+            )
+
+            // 5. Minutes ones layer (0..9, 600s cycle)
+            let minOnesLayer = CALayer()
+            minOnesLayer.frame = CGRect(x: colonX + colonGap + mStep - (minW - mStep) / 2.0,
+                                        y: clockCenterY - digitH / 2.0,
+                                        width: minW, height: digitH)
+            minOnesLayer.contentsScale = screenScale
+            minOnesLayer.contentsGravity = .resizeAspect
+            minOnesLayer.allowsEdgeAntialiasing = true
+            rootLayer.addSublayer(minOnesLayer)
+
+            let minOnesImages = (0..<10).map {
+                renderTextSprite("\($0)", font: clockFont, tracking: 0,
+                                 size: CGSize(width: minW, height: digitH),
+                                 scale: screenScale, align: .center,
+                                 fill: fill, rim: rim, rimWidth: clockRim)
+            }
+            let minOnesAnim = makeDiscreteAnimation(
+                duration: 600.0,
+                elapsedInCycle: secSinceMidnight.truncatingRemainder(dividingBy: 600.0),
+                nowMedia: nowMedia
+            )
+
+            var animEntries: [[String: Any]] = [
+                ["layer": hoursLayer, "key": "drift.h", "anim": hourAnim, "images": hourImages],
+                ["layer": minTensLayer, "key": "drift.m1", "anim": minTensAnim, "images": minTensImages],
+                ["layer": minOnesLayer, "key": "drift.m0", "anim": minOnesAnim, "images": minOnesImages],
+            ]
+
+            // 6. Optional 14-day rolling date layer (advances automatically at midnight!)
+            if config.showDate {
+                let dBox = CGSize(width: boxSize.width, height: 26 * s)
+                let dateLayer = CALayer()
+                dateLayer.frame = CGRect(x: 0, y: clockCenterY + 41 * s - dBox.height / 2.0,
+                                         width: dBox.width, height: dBox.height)
+                dateLayer.contentsScale = screenScale
+                dateLayer.contentsGravity = .resizeAspect
+                dateLayer.allowsEdgeAntialiasing = true
+                rootLayer.addSublayer(dateLayer)
+
+                let startOfToday = cal.startOfDay(for: now)
+                let dayCount = 14
+                let dateImages: [UIImage] = (0..<dayCount).map { offset in
+                    let day = cal.date(byAdding: .day, value: offset, to: startOfToday) ?? now
+                    let label = formatDate(day, style: config.dateStyle)
+                    return renderTextSprite(label, font: dateFont, tracking: 0.85 * s,
+                                            size: dBox, scale: screenScale, align: .center,
+                                            fill: fill, rim: rim, rimWidth: dateRim)
                 }
+                let dateAnim = makeDiscreteAnimation(
+                    duration: Double(dayCount) * 86400.0,
+                    elapsedInCycle: secSinceMidnight,
+                    nowMedia: nowMedia
+                )
+                animEntries.append([
+                    "layer": dateLayer,
+                    "key": "drift.d",
+                    "anim": dateAnim,
+                    "images": dateImages,
+                ])
             }
-            let replacement = transform(full, groups)
-            if let swiftRange = Range(match.range, in: result) {
-                result.replaceSubrange(swiftRange, with: replacement)
-            }
-        }
-        return result
-    }
 
-    private static func directory(of path: String) -> String {
-        guard let slash = path.lastIndex(of: "/") else { return "" }
-        return String(path[..<slash])
-    }
-
-    private static func resolve(_ raw: String, baseDir: String) -> String {
-        var value = raw
-        if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-            value = String(value[..<cut])
+            payload["root"] = rootLayer
+            payload["static"] = [
+                ["layer": staticLayer, "image": staticImg]
+            ]
+            payload["anims"] = animEntries
         }
-        value = value.removingPercentEncoding ?? value
-        while value.hasPrefix("./") { value.removeFirst(2) }
-        if value.hasPrefix("/") {
-            value.removeFirst()
-            return normalize(value)
-        }
-        let combined = baseDir.isEmpty ? value : baseDir + "/" + value
-        return normalize(combined)
-    }
 
-    private static func normalize(_ path: String) -> String {
-        var parts: [String] = []
-        for part in path.split(separator: "/") {
-            if part == "." { continue }
-            if part == ".." {
-                if !parts.isEmpty { parts.removeLast() }
-            } else {
-                parts.append(String(part))
-            }
-        }
-        return parts.joined(separator: "/")
-    }
-
-    private static func lookup(_ raw: String, baseDir: String, files: [String: Data]) -> Data? {
-        let path = resolve(raw, baseDir: baseDir)
-        if let exact = files[path] { return exact }
-        let lower = path.lowercased()
-        return files.first { $0.key.lowercased() == lower }?.value
-    }
-
-    private static func mimeType(for path: String) -> String {
-        switch (path as NSString).pathExtension.lowercased() {
-        case "png": return "image/png"
-        case "jpg", "jpeg": return "image/jpeg"
-        case "gif": return "image/gif"
-        case "webp": return "image/webp"
-        case "svg": return "image/svg+xml"
-        case "woff": return "font/woff"
-        case "woff2": return "font/woff2"
-        case "ttf": return "font/ttf"
-        case "otf": return "font/otf"
-        case "css": return "text/css"
-        case "js": return "application/javascript"
-        case "json": return "application/json"
-        case "mp4": return "video/mp4"
-        case "webm": return "video/webm"
-        default: return "application/octet-stream"
-        }
+        let archiver = NSKeyedArchiver(requiringSecureCoding: false)
+        archiver.encode(payload, forKey: "driftPayload")
+        archiver.finishEncoding()
+        try archiver.encodedData.write(to: url, options: .atomic)
     }
 }
 
-// MARK: - Preview WKWebView
-
-struct WidgetPreviewWebView: UIViewRepresentable {
-    let html: String
-
-    final class Coordinator {
-        var lastHTML = ""
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.allowsInlineMediaPlayback = true
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        view.scrollView.backgroundColor = .clear
-        view.scrollView.isScrollEnabled = false
-        view.scrollView.bounces = false
-        view.isUserInteractionEnabled = false
-        if #available(iOS 15.0, *) {
-            view.underPageBackgroundColor = .clear
-        }
-        return view
-    }
-
-    func updateUIView(_ view: WKWebView, context: Context) {
-        guard context.coordinator.lastHTML != html else { return }
-        context.coordinator.lastHTML = html
-        view.loadHTMLString(html, baseURL: nil)
-    }
-}
-
-// MARK: - Applying wallpaper + widgets together
+// MARK: - Applying Wallpaper + Native Widget + Dock Options Together
 
 @MainActor
 enum BackdropApplier {
@@ -606,26 +645,40 @@ enum BackdropApplier {
                       includeWidgets: Bool,
                       hideDockPill: Bool = UserDefaults.standard.bool(forKey: "drift_hide_dock_pill"),
                       widgetsAboveIcons: Bool = UserDefaults.standard.bool(forKey: "drift_widgets_above_icons"),
+                      miniDock2x2: Bool = UserDefaults.standard.bool(forKey: "drift_mini_dock_2x2"),
                       onPhase: @escaping (DemoPhase) -> Void) {
         FrameCatalogueService.shared.clearMemoryCaches()
-        var widgetPath = ""
-        if includeWidgets {
-            let html = WidgetStore.shared.combinedHTML(for: WidgetStore.shared.enabledWidgets)
-            if !html.isEmpty {
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("drift-widget-overlay.html")
-                if (try? html.write(to: url, atomically: true, encoding: .utf8)) != nil {
-                    widgetPath = url.path
-                }
+        let config = WidgetStore.shared.config
+        let wantClock = includeWidgets && config.enabled
+        var archivePath = ""
+
+        if wantClock || miniDock2x2 {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("drift-widget.caar")
+            do {
+                try NativeClockRenderer.writeArchive(
+                    to: url,
+                    config: config,
+                    includeClock: wantClock,
+                    miniDock2x2: miniDock2x2
+                )
+                archivePath = url.path
+            } catch {
+                NSLog("[Drift] Failed to build native widget archive: %@", error.localizedDescription)
             }
         }
-        RemoteCallRunSetup(wallpaper.playbackURL.path, widgetPath, hideDockPill, widgetsAboveIcons) { phase in
+
+        RemoteCallRunSetup(wallpaper.playbackURL.path,
+                           archivePath,
+                           hideDockPill,
+                           widgetsAboveIcons,
+                           miniDock2x2) { phase in
             onPhase(phase)
         }
     }
 }
 
-// MARK: - Widgets Tab
+// MARK: - Widgets Tab UI
 
 private enum WidgetApplyPhase: Int {
     case idle = 0
@@ -663,7 +716,7 @@ private enum WidgetApplyPhase: Int {
         case .findSession: return "Opening fast transfer session…"
         case .remote: return "Transferring setup (1/3)…"
         case .remote2: return "Saving in SpringBoard (2/3)…"
-        case .remote3: return "Installing overlay (3/3)…"
+        case .remote3: return "Installing native overlay (3/3)…"
         case .done: return "Home Screen setup applied"
         case .failed: return "Failed — reboot and try again"
         }
@@ -675,12 +728,13 @@ struct WidgetsTabView: View {
     @ObservedObject var library: WallpaperLibraryStore
     let onShowLogs: () -> Void
 
-    @State private var editingWidget: HTMLWidget?
-    @State private var showingFileImporter = false
-    @State private var isImporting = false
-    @State private var errorMessage: String?
     @State private var applyPhase: WidgetApplyPhase = .idle
-    @AppStorage("drift_hide_dock_pill") private var hideDockPill = false
+    @State private var dragStartPosition: CGPoint?
+    @State private var previewImage: UIImage?
+    @State private var errorMessage: String?
+
+    @AppStorage("drift_hide_dock_pill") private var hideDockPill = true
+    @AppStorage("drift_mini_dock_2x2") private var miniDock2x2 = true
     @AppStorage("drift_widgets_above_icons") private var widgetsAboveIcons = false
 
     private var previewWallpaper: LocalWallpaper? {
@@ -690,10 +744,24 @@ struct WidgetsTabView: View {
         return library.wallpapers.first(where: { $0.source == .bundled }) ?? library.wallpapers.first
     }
 
+    private var fillColorBinding: Binding<Color> {
+        Binding(
+            get: { Color(uiColor: store.config.fillUIColor) },
+            set: { store.config.fillHex = UIColor($0).driftHexString }
+        )
+    }
+
+    private var rimColorBinding: Binding<Color> {
+        Binding(
+            get: { Color(uiColor: store.config.rimUIColor) },
+            set: { store.config.rimHex = UIColor($0).driftHexString }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 20) {
                     previewSection
                     optionsSection
                     if applyPhase == .failed {
@@ -701,12 +769,11 @@ struct WidgetsTabView: View {
                     } else {
                         applyButtonSection
                     }
-                    selectedSection
-                    librarySection
+                    styleSection
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 30)
+                .padding(.bottom, 32)
             }
             .background(Color(uiColor: .systemBackground))
             .navigationTitle("Widgets")
@@ -720,43 +787,11 @@ struct WidgetsTabView: View {
                     .accessibilityLabel("Logs")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            showingFileImporter = true
-                        } label: {
-                            Label("Import HTML or XenHTML ZIP", systemImage: "square.and.arrow.down")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .fontWeight(.semibold)
+                    Button("Reset") {
+                        store.resetToKotonePreset()
                     }
-                    .disabled(isImporting)
+                    .font(.subheadline.weight(.medium))
                 }
-            }
-            .overlay {
-                if isImporting {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("Importing widget…")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-            }
-            .sheet(isPresented: $showingFileImporter) {
-                WidgetDocumentPicker(
-                    onPick: { url in
-                        showingFileImporter = false
-                        importWidgetURL(url)
-                    },
-                    onCancel: {
-                        showingFileImporter = false
-                    }
-                )
-                .ignoresSafeArea()
             }
             .alert("Widget Error", isPresented: Binding(
                 get: { errorMessage != nil },
@@ -766,19 +801,30 @@ struct WidgetsTabView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
-            .sheet(item: $editingWidget) { widget in
-                WidgetLayoutEditorSheet(store: store, widgetID: widget.id, wallpaper: previewWallpaper)
-            }
             .onAppear {
                 library.reload()
+                refreshPreviewImage()
+            }
+            .onChange(of: store.config) { _ in
+                refreshPreviewImage()
             }
         }
     }
 
+    private func refreshPreviewImage() {
+        previewImage = NativeClockRenderer.renderLivePreviewImage(config: store.config)
+    }
+
     private var previewSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let screenW = max(UIScreen.main.bounds.width, 390)
+        let screenH = max(UIScreen.main.bounds.height, 844)
+        let previewW: CGFloat = 236
+        let previewH: CGFloat = previewW * (screenH / screenW)
+        let ratio = previewW / screenW
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Live Preview")
+                Text("Live Preview · Drag Clock to Move")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -796,8 +842,7 @@ struct WidgetsTabView: View {
                     Color.black
                     if applyPhase.isRunning {
                         VStack(spacing: 10) {
-                            ProgressView()
-                                .tint(.white)
+                            ProgressView().tint(.white)
                             Text(applyPhase.statusText)
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.85))
@@ -806,301 +851,275 @@ struct WidgetsTabView: View {
                         }
                     } else {
                         if let wallpaper = previewWallpaper {
-                            LoopingVideoView(url: wallpaper.playbackURL, isPlaying: true)
+                            LoopingVideoView(url: wallpaper.playbackURL, isPlaying: !applyPhase.isRunning)
                         }
-                        if !store.enabledWidgets.isEmpty {
-                            WidgetPreviewWebView(html: store.combinedHTML(for: store.enabledWidgets))
-                        } else {
-                            VStack(spacing: 8) {
-                                Image(systemName: "square.on.square.dashed")
-                                    .font(.title2)
-                                Text("Enable a widget below")
-                                    .font(.caption)
-                            }
-                            .foregroundStyle(.white.opacity(0.55))
+
+                        // Visual guide showing where the native 2x2 mini-dock sits on the bottom-right.
+                        if miniDock2x2 {
+                            miniDockPreviewGuide(previewW: previewW, previewH: previewH)
+                                .allowsHitTesting(false)
+                        }
+
+                        if store.config.enabled, let img = previewImage {
+                            let boxW = 210 * CGFloat(store.config.scale) * ratio
+                            let boxH = 112 * CGFloat(store.config.scale) * ratio
+                            Image(uiImage: img)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: boxW, height: boxH)
+                                .rotationEffect(.degrees(-store.config.tiltDegrees))
+                                .position(
+                                    x: CGFloat(store.config.x) * previewW,
+                                    y: CGFloat(store.config.y) * previewH
+                                )
+                                .gesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            if dragStartPosition == nil {
+                                                dragStartPosition = CGPoint(x: store.config.x, y: store.config.y)
+                                            }
+                                            guard let start = dragStartPosition else { return }
+                                            let nx = start.x + Double(value.translation.width / previewW)
+                                            let ny = start.y + Double(value.translation.height / previewH)
+                                            store.config.x = min(max(nx, 0.12), 0.88)
+                                            store.config.y = min(max(ny, 0.08), 0.94)
+                                        }
+                                        .onEnded { _ in
+                                            dragStartPosition = nil
+                                        }
+                                )
                         }
                     }
                 }
-                .frame(width: 210, height: 374)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .frame(width: previewW, height: previewH)
+                .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 34, style: .continuous)
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 1)
                 )
+                .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
                 Spacer()
             }
         }
     }
 
-    @ViewBuilder
-    private var applyButtonSection: some View {
-        if applyPhase.isRunning {
-            HStack(spacing: 12) {
-                ProgressView()
-                Text(applyPhase.statusText)
-                    .font(.subheadline.weight(.medium))
-                Spacer()
+    private func miniDockPreviewGuide(previewW: CGFloat, previewH: CGFloat) -> some View {
+        let iconS = previewW * (114.0 / 1206.0)
+        let gap = previewW * (22.0 / 1206.0)
+        let cx = previewW * (875.0 / 1206.0)
+        let cy = previewH * (2354.0 / 2622.0)
+        let colors: [Color] = [
+            Color(red: 52/255, green: 199/255, blue: 89/255),
+            Color(red: 45/255, green: 136/255, blue: 255/255),
+            Color(red: 250/255, green: 58/255, blue: 92/255),
+            Color(red: 88/255, green: 101/255, blue: 242/255),
+        ]
+        return VStack(spacing: gap) {
+            HStack(spacing: gap) {
+                RoundedRectangle(cornerRadius: iconS * 0.25, style: .continuous)
+                    .fill(colors[0].opacity(0.85))
+                    .frame(width: iconS, height: iconS)
+                RoundedRectangle(cornerRadius: iconS * 0.25, style: .continuous)
+                    .fill(colors[1].opacity(0.85))
+                    .frame(width: iconS, height: iconS)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else {
-            Button {
-                applyBackdrop()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.seal.fill")
-                    Text(applyButtonTitle)
-                        .font(.subheadline.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(previewWallpaper == nil ? Color.white.opacity(0.25) : Color.white, in: Capsule())
-                .foregroundStyle(previewWallpaper == nil ? Color.white.opacity(0.6) : Color.black)
-            }
-            .disabled(previewWallpaper == nil)
-
-            if applyPhase == .done {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text(applyPhase.statusText)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
+            HStack(spacing: gap) {
+                RoundedRectangle(cornerRadius: iconS * 0.25, style: .continuous)
+                    .fill(colors[2].opacity(0.85))
+                    .frame(width: iconS, height: iconS)
+                RoundedRectangle(cornerRadius: iconS * 0.25, style: .continuous)
+                    .fill(colors[3].opacity(0.85))
+                    .frame(width: iconS, height: iconS)
             }
         }
+        .position(x: cx, y: cy)
     }
 
     private var optionsSection: some View {
         VStack(spacing: 0) {
-            Toggle(isOn: $hideDockPill) {
+            Toggle(isOn: $store.config.enabled) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Hide Dock Pill")
-                        .font(.subheadline.weight(.medium))
-                    Text("Hides the dock glass backdrop on Home Screen")
-                        .font(.caption2)
+                    Text("Native Clock Widget")
+                        .font(.body.weight(.medium))
+                    Text("Zero-WebKit CoreAnimation clock & date (0% background CPU).")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
+
+            Divider().padding(.leading, 14)
+
+            Toggle(isOn: $hideDockPill) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hide Dock Pill")
+                        .font(.body.weight(.medium))
+                    Text("Hides the frosted dock platter while keeping dock icons tappable.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider().padding(.leading, 14)
+
+            Toggle(isOn: $miniDock2x2) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("2×2 Mini-Dock (Bottom Right)")
+                        .font(.body.weight(.medium))
+                    Text("Reshapes your 4 real iOS dock apps into a compact 2×2 grid — inherits Liquid Glass & native animations.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
 
             Divider().padding(.leading, 14)
 
             Toggle(isOn: $widgetsAboveIcons) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Widgets Above Icons")
-                        .font(.subheadline.weight(.medium))
-                    Text(widgetsAboveIcons
-                         ? "Renders widget overlay in front of app icons"
-                         : "Renders between video wallpaper and app icons")
-                        .font(.caption2)
+                    Text("Clock Above Icons")
+                        .font(.body.weight(.medium))
+                    Text("Off keeps the clock behind app icons and above the video wallpaper.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
         }
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private var applyButtonTitle: String {
-        let count = store.enabledWidgets.count
-        if count == 0 {
-            return hideDockPill ? "Apply Wallpaper (Hide Dock Pill)" : "Apply Home Screen Setup"
+    private var styleSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Clock Style")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 14) {
+                // Tilt slider + quick-snap angle presets
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Tilt Angle")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(String(format: "%.1f°", store.config.tiltDegrees))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $store.config.tiltDegrees, in: -20...20, step: 0.5)
+                    HStack(spacing: 8) {
+                        ForEach([(0.0, "0° Straight"), (4.5, "4.5°"), (14.8, "14.8° Match")], id: \.0) { deg, title in
+                            Button(title) {
+                                store.config.tiltDegrees = deg
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                abs(store.config.tiltDegrees - deg) < 0.3
+                                ? Color.accentColor.opacity(0.25)
+                                : Color(uiColor: .tertiarySystemFill),
+                                in: Capsule()
+                            )
+                        }
+                        Spacer()
+                    }
+                }
+
+                Divider()
+
+                // Scale slider
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Size")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(String(format: "%.2f×", store.config.scale))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $store.config.scale, in: 0.65...1.45, step: 0.05)
+                }
+
+                Divider()
+
+                // Fill & Rim colors
+                ColorPicker("Text Color", selection: fillColorBinding, supportsOpacity: false)
+                    .font(.subheadline.weight(.medium))
+                ColorPicker("Outline Color", selection: rimColorBinding, supportsOpacity: false)
+                    .font(.subheadline.weight(.medium))
+
+                Divider()
+
+                Toggle("Splash Droplets", isOn: $store.config.showDroplets)
+                    .font(.subheadline.weight(.medium))
+                Toggle("Show Date", isOn: $store.config.showDate)
+                    .font(.subheadline.weight(.medium))
+                if store.config.showDate {
+                    Picker("Date Format", selection: $store.config.dateStyle) {
+                        ForEach(NativeDateStyle.allCases) { style in
+                            Text(style.label).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Toggle("24-Hour Clock", isOn: $store.config.use24Hour)
+                    .font(.subheadline.weight(.medium))
+            }
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        return "Apply Wallpaper + \(count) Widget\(count == 1 ? "" : "s")"
+    }
+
+    private var applyButtonSection: some View {
+        Button(action: applySetup) {
+            HStack(spacing: 8) {
+                if applyPhase.isRunning {
+                    ProgressView().tint(.black)
+                }
+                Text(applyPhase.isRunning ? applyPhase.statusText : "Apply Home Screen Setup")
+                    .font(.headline)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 15)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .foregroundStyle(.black)
+        }
+        .disabled(applyPhase.isRunning || previewWallpaper == nil)
     }
 
     private var failedSection: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                Text(applyPhase.statusText)
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-            }
-            HStack(spacing: 10) {
-                Button {
-                    onShowLogs()
-                } label: {
-                    Text("View Log")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-                }
-                Button {
-                    applyPhase = .idle
-                } label: {
-                    Text("Dismiss")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Color.white, in: Capsule())
-                        .foregroundStyle(.black)
-                }
-            }
+            Text(applyPhase.statusText)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.red)
+            Button("View Logs", action: onShowLogs)
+                .font(.subheadline.weight(.semibold))
         }
-        .padding(14)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private var selectedSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Selected")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(store.enabledWidgets.count) active")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            if store.enabledWidgets.isEmpty {
-                Text("No widgets enabled yet. Toggle widgets in the library below, then tap a widget to move or resize it.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(store.enabledWidgets.enumerated()), id: \.element.id) { index, widget in
-                        widgetRow(widget)
-                        if index < store.enabledWidgets.count - 1 {
-                            Divider().padding(.leading, 52)
-                        }
-                    }
-                }
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-        }
-    }
-
-    private var librarySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Widget Library")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(store.widgets.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            VStack(spacing: 0) {
-                ForEach(Array(store.widgets.enumerated()), id: \.element.id) { index, widget in
-                    widgetRow(widget)
-                    if index < store.widgets.count - 1 {
-                        Divider().padding(.leading, 52)
-                    }
-                }
-            }
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-            Text("Widgets run inside one transparent WKWebView overlay. Clocks, dates, Canvas/SVG/CSS/WebGL, and CORS-enabled web APIs work. Native XenInfo bridges (battery, music, badges, device sensors) are not available without code injection.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .padding(.top, 2)
-        }
-    }
-
-    private func widgetRow(_ widget: HTMLWidget) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.16))
-                Image(systemName: widget.isBuiltin ? "clock" : "chevron.left.forwardslash.chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 38, height: 38)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(widget.name)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text("\(widget.author ?? "Local") · \(widget.layoutSummary)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                editingWidget = widget
-            }
-
-            Spacer(minLength: 8)
-
-            Toggle("", isOn: Binding(
-                get: { store.widgets.first(where: { $0.id == widget.id })?.enabled ?? false },
-                set: { store.setEnabled(widget.id, $0) }
-            ))
-            .labelsHidden()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .contextMenu {
-            Button {
-                editingWidget = widget
-            } label: {
-                Label("Edit Layout", systemImage: "slider.horizontal.3")
-            }
-            Button {
-                store.setEnabled(widget.id, !widget.enabled)
-            } label: {
-                Label(widget.enabled ? "Disable" : "Enable", systemImage: widget.enabled ? "minus.circle" : "plus.circle")
-            }
-            if !widget.isBuiltin {
-                Button(role: .destructive) {
-                    store.delete(widget)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            }
-        }
-    }
-
-    private func importWidgetURL(_ url: URL) {
-        isImporting = true
-        Task { @MainActor in
-            defer { isImporting = false }
-            do {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer {
-                    if scoped { url.stopAccessingSecurityScopedResource() }
-                    let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
-                    if url.standardizedFileURL.path.hasPrefix(tmpPath) {
-                        try? FileManager.default.removeItem(at: url)
-                    }
-                }
-                let imported: HTMLWidget
-                if url.pathExtension.lowercased() == "zip" {
-                    imported = try store.importZipFile(from: url)
-                } else {
-                    imported = try store.importHTMLFile(from: url)
-                }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                editingWidget = imported
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func applyBackdrop() {
+    private func applySetup() {
         guard !applyPhase.isRunning, let wallpaper = previewWallpaper else { return }
         applyPhase = .kaslr
         UIApplication.shared.isIdleTimerDisabled = true
 
         BackdropApplier.apply(
             wallpaper: wallpaper,
-            includeWidgets: !store.enabledWidgets.isEmpty,
+            includeWidgets: store.config.enabled,
             hideDockPill: hideDockPill,
-            widgetsAboveIcons: widgetsAboveIcons
+            widgetsAboveIcons: widgetsAboveIcons,
+            miniDock2x2: miniDock2x2
         ) { newPhase in
             DispatchQueue.main.async {
                 guard let mapped = WidgetApplyPhase(rawValue: Int(newPhase.rawValue)) else { return }
@@ -1118,223 +1137,5 @@ struct WidgetsTabView: View {
                 }
             }
         }
-    }
-}
-
-private struct WidgetDocumentPicker: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let types: [UTType] = [.html, .zip, .data, .item]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-        picker.delegate = context.coordinator
-        picker.allowsMultipleSelection = false
-        picker.shouldShowFileExtensions = true
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        let onCancel: () -> Void
-
-        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
-            self.onPick = onPick
-            self.onCancel = onCancel
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let url = urls.first {
-                onPick(url)
-            } else {
-                onCancel()
-            }
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
-        }
-    }
-}
-
-// MARK: - Widget Layout Editor
-
-private struct WidgetLayoutEditorSheet: View {
-    @ObservedObject var store: WidgetStore
-    let widgetID: String
-    let wallpaper: LocalWallpaper?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var nameDraft = ""
-    @State private var nameInitialized = false
-    @State private var dragStartOrigin: CGPoint?
-
-    private let previewWidth: CGFloat = 210
-    private let previewHeight: CGFloat = 374
-
-    private var widget: HTMLWidget? {
-        store.widgets.first(where: { $0.id == widgetID })
-    }
-
-    private var previewHTML: String {
-        guard let widget else { return "" }
-        return store.combinedHTML(for: [widget])
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    ZStack {
-                        Color.black
-                        if let wallpaper {
-                            LoopingVideoView(url: wallpaper.playbackURL, isPlaying: true)
-                        }
-                        if !previewHTML.isEmpty {
-                            WidgetPreviewWebView(html: previewHTML)
-                        }
-                    }
-                    .frame(width: previewWidth, height: previewHeight)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 2)
-                            .onChanged { value in
-                                guard let widget else { return }
-                                if dragStartOrigin == nil {
-                                    dragStartOrigin = CGPoint(x: widget.x, y: widget.y)
-                                }
-                                if let start = dragStartOrigin {
-                                    let nx = start.x + Double(value.translation.width / previewWidth)
-                                    let ny = start.y + Double(value.translation.height / previewHeight)
-                                    store.updateLayout(id: widgetID, x: nx, y: ny)
-                                }
-                            }
-                            .onEnded { _ in
-                                dragStartOrigin = nil
-                            }
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                    )
-                    Text("Drag preview to move widget")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-
-                    if let widget {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack {
-                                Text("Name")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                            }
-                            TextField("Widget name", text: $nameDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit {
-                                    store.updateWidget(id: widgetID) { $0.name = String(nameDraft.prefix(60)) }
-                                }
-
-                            presetRow(widget)
-                            layoutSlider("Horizontal", value: binding(widget, \.x), range: 0...0.95, format: "%")
-                            layoutSlider("Vertical", value: binding(widget, \.y), range: 0...0.95, format: "%")
-                            layoutSlider("Width", value: binding(widget, \.width), range: 0.05...1.0, format: "%")
-                            layoutSlider("Height", value: binding(widget, \.height), range: 0.03...1.0, format: "%")
-                        }
-                        .padding(16)
-                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
-                }
-                .padding(16)
-            }
-            .background(Color(uiColor: .systemBackground))
-            .navigationTitle("Edit Widget")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if let widget, !widget.isBuiltin {
-                        Button(role: .destructive) {
-                            store.delete(widget)
-                            dismiss()
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                    }
-                }
-            }
-            .onAppear {
-                if !nameInitialized, let widget {
-                    nameDraft = widget.name
-                    nameInitialized = true
-                }
-            }
-            .onChange(of: nameDraft) { newValue in
-                let trimmed = String(newValue.prefix(60))
-                store.updateWidget(id: widgetID) { if !trimmed.isEmpty { $0.name = trimmed } }
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-
-    private func binding(_ widget: HTMLWidget, _ keyPath: WritableKeyPath<HTMLWidget, Double>) -> Binding<Double> {
-        Binding(
-            get: { (store.widgets.first(where: { $0.id == widgetID }) ?? widget)[keyPath: keyPath] },
-            set: { newValue in
-                store.updateWidget(id: widgetID) { $0[keyPath: keyPath] = newValue }
-            }
-        )
-    }
-
-    private func layoutSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                    .font(.caption.weight(.medium))
-                Spacer()
-                Text("\(Int((value.wrappedValue * 100).rounded()))%")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: range)
-                .tint(.white)
-        }
-    }
-
-    private func presetRow(_ widget: HTMLWidget) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Presets")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    presetButton("Top", x: 0.10, y: 0.075, w: 0.80, h: 0.22)
-                    presetButton("Upper", x: 0.20, y: 0.18, w: 0.60, h: 0.16)
-                    presetButton("Center", x: 0.15, y: 0.38, w: 0.70, h: 0.24)
-                    presetButton("Bottom", x: 0.12, y: 0.72, w: 0.76, h: 0.18)
-                    presetButton("Full", x: 0.0, y: 0.0, w: 1.0, h: 1.0)
-                }
-            }
-        }
-    }
-
-    private func presetButton(_ title: String, x: Double, y: Double, w: Double, h: Double) -> some View {
-        Button(title) {
-            store.updateLayout(id: widgetID, x: x, y: y, width: w, height: h)
-        }
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color.white.opacity(0.12), in: Capsule())
-        .foregroundStyle(.white)
     }
 }

@@ -49,6 +49,11 @@
             </array>
         </dict>
     </array>
+    <key>UIAppFonts</key>
+    <array>
+        <string>Quicksand.ttf</string>
+        <string>ZenMaruGothic-Bold.ttf</string>
+    </array>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

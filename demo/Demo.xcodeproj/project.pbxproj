@@ -48,6 +48,8 @@
 		A10000000000000000000036 /* frame_catalogue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000058 /* frame_catalogue.swift */; };
 		A10000000000000000000037 /* wallpaper_models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000059 /* wallpaper_models.swift */; };
 		A10000000000000000000038 /* widgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000005A /* widgets.swift */; };
+		A10000000000000000000039 /* Quicksand.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000005B /* Quicksand.ttf */; };
+		A1000000000000000000003A /* ZenMaruGothic-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000005C /* ZenMaruGothic-Bold.ttf */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -118,6 +120,8 @@
 		A20000000000000000000058 /* frame_catalogue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = frame_catalogue.swift; sourceTree = "<group>"; };
 		A20000000000000000000059 /* wallpaper_models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = wallpaper_models.swift; sourceTree = "<group>"; };
 		A2000000000000000000005A /* widgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = widgets.swift; sourceTree = "<group>"; };
+		A2000000000000000000005B /* Quicksand.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Quicksand.ttf; sourceTree = "<group>"; };
+		A2000000000000000000005C /* ZenMaruGothic-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ZenMaruGothic-Bold.ttf; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -171,6 +175,8 @@
 				A20000000000000000000053 /* Lagoon.mp4 */,
 				A20000000000000000000054 /* Ember.mp4 */,
 				A20000000000000000000055 /* Iris.mp4 */,
+				A2000000000000000000005B /* Quicksand.ttf */,
+				A2000000000000000000005C /* ZenMaruGothic-Bold.ttf */,
 			);
 			path = app;
 			sourceTree = "<group>";
@@ -341,6 +347,8 @@
 				A10000000000000000000031 /* Lagoon.mp4 in Resources */,
 				A10000000000000000000032 /* Ember.mp4 in Resources */,
 				A10000000000000000000033 /* Iris.mp4 in Resources */,
+				A10000000000000000000039 /* Quicksand.ttf in Resources */,
+				A1000000000000000000003A /* ZenMaruGothic-Bold.ttf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
